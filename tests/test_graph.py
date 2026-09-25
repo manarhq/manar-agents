@@ -236,3 +236,16 @@ def test_model_tool_name_limits_and_collisions():
     first, second = model_tool_name(long, taken), model_tool_name(long, taken)
     assert first != second and all(len(n) <= 64 for n in (first, second))
     assert model_tool_name("x__a.b", taken) != model_tool_name("x__a_b", taken)
+
+
+async def test_dlp_redacted_incident_stops_with_the_finding_types():
+    redacted = {
+        "redacted": True,
+        "reason": "sensitive_data_detected",
+        "findingCount": 1,
+        "findingTypes": ["TYPE_EMAIL"],
+    }
+    fake = FakeManar(tools={"security.incident.get": [executed(redacted)]})
+    status, _ = await run(fake)
+    assert status == "stopped — incident could not be read (redacted by Manar DLP (TYPE_EMAIL))"
+    assert fake.paths("/agent/v1/llm/chat/completions") == []

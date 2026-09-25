@@ -27,7 +27,7 @@ export the variables or use your shell's tooling).
 | `MANAR_MAX_STEPS` | `12` | model turns per run |
 | `MANAR_MAX_TOOL_CALLS` | `20` | tool requests per run (reads included) |
 | `MANAR_RUN_TIMEOUT_S` | `900` | wall-clock limit per run, approval waits included |
-| `MANAR_HTTP_TIMEOUT_S` | `120` | per-request timeout |
+| `MANAR_HTTP_TIMEOUT_S` | `200` | per-request timeout (above the proxy's 180 s upstream timeout) |
 | `MANAR_APPROVAL_POLL_INITIAL_S` / `_MAX_S` | `2` / `30` | approval polling backoff (x1.5) |
 
 ## Usage
@@ -150,6 +150,7 @@ it.
 | CSR, enrollment, identity files, TLS context | unit tests with a test CA; the real `POST /agents/enroll` answered 401 to a bogus token |
 | Manifest, MCP `tools/call`, approvals, redemption, LLM proxy | `tests/fake_manar.py`, reconciled with the "Agent contract" section of manar-api `docs/adr/ADR-0002-llm-proxy.md`; live run: `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Graph with `qwen3.5:9b` | one local smoke run: fake Manar tools, LLM calls forwarded to Ollama by the fake proxy; the model chose `entra.user.disable`, waited for approval, and wrote the summary |
+| Live, end to end (2026-09-25) | manar-api `feat/phase-1-agent-runtime` + Microsoft DEMO FIXTURE + `qwen3.5:9b`: enroll, manifest, reads, approval (one approved and executed, one denied), report. Needed a local patch because Manar's result DLP redacts every Graph payload that contains an email; see `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Image | builds, runs as uid 10001, `--help` works |
 
 Not done: OpenTelemetry tracing with the task id as baggage (§5.1), Compose service on the

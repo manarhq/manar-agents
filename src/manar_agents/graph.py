@@ -30,7 +30,7 @@ from langchain_core.runnables import Runnable
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
-from .actions import ActionRecord, Clock, Sleep, execute_action
+from .actions import ActionRecord, Clock, Sleep, execute_action, withheld_why
 from .config import Settings
 from .identity import Identity
 from .llm import build_llm, stop_reason
@@ -253,7 +253,7 @@ def build_graph(run: Run, llm: Runnable[Any, Any]) -> Any:
         record = await run.governed(tool, run.incident_id, {"expandAlerts": True})
         if record.outcome != "SUCCESS" or record.withheld:
             why = (
-                "withheld by Manar"
+                withheld_why(record.data)
                 if record.withheld
                 else (record.note or record.reason or record.outcome or record.decision)
             )

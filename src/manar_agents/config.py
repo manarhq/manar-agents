@@ -28,7 +28,9 @@ class Settings:
     max_steps: int = 12
     max_tool_calls: int = 20
     run_timeout_s: float = 900.0
-    http_timeout_s: float = 120.0
+    # Above manar-api's LLM_UPSTREAM_TIMEOUT_MS (180 s), so a slow model surfaces as Manar's
+    # 502 llm_upstream_unavailable instead of a client-side timeout.
+    http_timeout_s: float = 200.0
     approval_poll_initial_s: float = 2.0
     approval_poll_max_s: float = 30.0
 
