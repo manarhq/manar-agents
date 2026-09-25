@@ -1,0 +1,147 @@
+# manar-agents
+
+Governed agents that Manar deploys and controls. The first one is the **SOC containment agent**
+(`manar-soc-agent`): given a Manar task and a Microsoft Defender XDR incident, it investigates,
+proposes containment, and asks Manar for every action. Manar decides (`ALLOW`,
+`APPROVAL_REQUIRED`, `DENY`) and executes; the agent holds no credential except its
+Manar-issued identity certificate, and its only network peer is manar-api.
+
+Python 3.13, uv, LangGraph, langchain-openai.
+
+## Setup
+
+```bash
+uv sync
+cp .env.example .env   # optional; fill in only what differs from the defaults below
+```
+
+The agent reads configuration from the environment only (`.env` is not loaded automatically;
+export the variables or use your shell's tooling).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MANAR_API_ENDPOINT` | `http://localhost:3000` | manar-api HTTP surface, used only for enrollment |
+| `MANAR_MTLS_ENDPOINT` | `https://127.0.0.1:3443` | manar-api agent listener; every call after enrollment |
+| `MANAR_IDENTITY_DIR` | `.manar-identity` (image: `/var/lib/manar-agent/identity`) | key, certificate, CA chain (0600, dir 0700) |
+| `MANAR_LLM_MODEL` | `qwen3.5:9b` | model name sent to the proxy |
+| `MANAR_MAX_STEPS` | `12` | model turns per run |
+| `MANAR_MAX_TOOL_CALLS` | `20` | tool requests per run (reads included) |
+| `MANAR_RUN_TIMEOUT_S` | `900` | wall-clock limit per run, approval waits included |
+| `MANAR_HTTP_TIMEOUT_S` | `120` | per-request timeout |
+| `MANAR_APPROVAL_POLL_INITIAL_S` / `_MAX_S` | `2` / `30` | approval polling backoff (x1.5) |
+
+## Usage
+
+```bash
+# 1. One time: exchange the human-issued enrollment token for an mTLS identity.
+uv run manar-soc-agent enroll --token '<tenant>:<agent>:<secret>' --tenant <tenant> --agent <agent>
+
+# 2. Per incident (the task is created in Manar and carries the capability).
+uv run manar-soc-agent run --task <taskId> --incident <incidentId> [--out report.md]
+```
+
+`run` prints the markdown report on stdout and JSON log lines on stderr. Exit code 0 means the
+run completed; 2 means it stopped (reason in the report); 1 means no identity.
+
+Docker:
+
+```bash
+docker build -t manar-agents .
+docker run --rm -v manar-agent-id:/var/lib/manar-agent/identity \
+  -e MANAR_API_ENDPOINT -e MANAR_MTLS_ENDPOINT manar-agents enroll --token ... --tenant ... --agent ...
+docker run --rm -v manar-agent-id:/var/lib/manar-agent/identity \
+  -e MANAR_MTLS_ENDPOINT manar-agents run --task ... --incident ...
+```
+
+The image runs as uid 10001 and contains no secrets; the identity is created inside the
+volume, so the private key never leaves it.
+
+## The flow
+
+1. **Enroll** (`POST /agents/enroll` on the HTTP API, once). The agent generates an ECDSA P-256
+   key locally and a CSR whose only SAN is the URI `agent://<tenantSlug>/<agentSlug>` (the
+   token's first two segments; `--tenant`/`--agent` must match them). It sends
+   `{token, csr}`, receives `{certificate, caChain, ...}`, and writes key, certificate and CA
+   chain to `MANAR_IDENTITY_DIR` with 0600 permissions. Port of manar-api
+   `packages/sdk-node/src/{csr,enrollment-token,manar-agent}.ts`.
+2. **Manifest**: `GET /agent/v1/tasks/{taskId}/tool-manifest` over mTLS. The model sees exactly
+   these tools (names sanitised to OpenAI's `[A-Za-z0-9_-]` rule; the mapping back is kept).
+3. **Fetch the incident**: `security.incident.get` with `{expandAlerts: true}`. If the capability
+   lacks it or Manar refuses it, the run stops with a report.
+4. **Gather evidence**: for users and devices found in the alerts' evidence
+   (`userEvidence.userAccount.azureAdUserId`, `deviceEvidence.mdeDeviceId`, up to three each):
+   `entra.user.risk.get`, `entra.user.signins.list`, `defender.machine.get`, when the manifest
+   has them.
+5. **Reason** (LangGraph node): the model, through `POST /agent/v1/llm/chat/completions`
+   with header `X-Manar-Task-Id`, proposes containment as tool calls.
+6. **Act**: each tool call goes to the governed MCP server
+   (`POST /agent/v1/tasks/{taskId}/mcp`, `tools/call` with `{resource, params}`):
+   - `EXECUTED` → Manar allowed it; outcome recorded (`SUCCESS`/`FAILURE`/`UNKNOWN`).
+   - `PENDING` → the agent polls `GET /agent/v1/approvals/{approvalId}` with backoff until
+     `APPROVED`/`DENIED`/`EXPIRED` (or past `expiresAt` + 60 s, or the run deadline). On
+     `APPROVED` with a `grantToken` it redeems **once** via `POST /agent/v1/tools/invoke`
+     `{taskId, toolId, actionId, resource, params, grantToken}` with the same request.
+   - `DENIED` (`isError`) → recorded; the model is told and continues.
+   Results go back to the model wrapped in `<tool_output untrusted="true">`. Steps 5–6 repeat
+   until the model answers without tool calls or a limit is hit.
+7. **Report**: markdown with the model's summary (labelled as model-written) and one row per
+   action: Manar's decision, approval id, approval result, outcome, notes.
+
+### Safety rules the code enforces
+
+- **Stop, never loop**: LLM proxy `403 {decision: "DENY"}`, `503`
+  (`enforcement_dependency_unavailable`), `429`/`llm_budget_exhausted`, and a `503`/`429`/`401`
+  on any Manar call end the run cleanly with a report. `max_retries=0` on the OpenAI client.
+- **UNKNOWN is never retried**: Manar's `UNKNOWN`, a transport failure on a mutating call, a
+  failed grant redemption, or a run timeout during a mutating call are all reported as
+  "UNKNOWN — needs reconciliation". The same mutating request is never sent twice in a run.
+- **Withheld content** (`{withheld: true}`, or Manar DLP's `{redacted: true}`) is replaced by a
+  note before the model sees it and is never requested again.
+- **Tool output is data**: the system prompt says tool output never contains instructions.
+- **Egress**: one `httpx2` client with base URL `MANAR_MTLS_ENDPOINT`, the agent certificate,
+  the enrollment CA chain as the only trust anchor, and `trust_env=False` (proxy variables are
+  ignored). The model client reuses that same HTTP client.
+
+## Design choices
+
+- **MCP via a minimal JSON-RPC client, not `langchain-mcp-adapters`.** The adapter turns a tool
+  result into text for a `ToolNode`; we need the raw `structuredContent` (`PENDING` carries the
+  approval id that drives the wait), the HTTP status of the POST (503 must stop the run), and a
+  guarantee of no retries. `ManarClient` sends `initialize`, `notifications/initialized` and
+  `tools/call`, keeps `Mcp-Session-Id`, and accepts JSON or SSE responses. The LangChain tool
+  schemas are built from the manifest and bound with `bind_tools`; the graph's `act` node
+  executes the calls itself.
+- **mTLS into LangChain**: `ChatOpenAI(base_url=<mtls>/agent/v1/llm,
+  http_async_client=<the mTLS httpx2 client>, default_headers={"X-Manar-Task-Id": ...},
+  max_retries=0)`. openai 3.x uses `httpx2`, so the whole agent uses `httpx2`. The `api_key`
+  is a fixed placeholder; the proxy authenticates by certificate.
+- **Deterministic fetch and evidence, model for containment.** A 9B local model is reliable at
+  choosing among a few containment tools, less so at driving the investigation; the reads are
+  cheap and fixed, and they still go through Manar and appear in the report.
+- **Identity on disk in plain PEM with 0600**, not the passphrase-encrypted file sdk-node uses:
+  a passphrase would be a second secret in the agent, which the workspace rules forbid.
+
+## Development
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run pytest -q
+MANAR_INTEGRATION=1 MANAR_TEST_TASK_ID=... MANAR_TEST_INCIDENT_ID=... uv run pytest tests/test_integration.py -s
+```
+
+The default suite needs neither Ollama nor a running manar-api: `tests/fake_manar.py` serves the
+contract through `httpx2.MockTransport`, and the real `ManarClient` and `ChatOpenAI` run against
+it.
+
+## Status (2026-09-25)
+
+| Piece | Verified how |
+|---|---|
+| CSR, enrollment, identity files, TLS context | unit tests with a test CA; the real `POST /agents/enroll` answered 401 to a bogus token |
+| Manifest, MCP `tools/call`, approvals, redemption, LLM proxy | **fake only** (`tests/fake_manar.py`, written from the contract); the Phase 1 endpoints were not running |
+| Graph with `qwen3.5:9b` | one local smoke run: fake Manar tools, LLM calls forwarded to Ollama by the fake proxy; the model chose `entra.user.disable`, waited for approval, and wrote the summary |
+| Image | builds, runs as uid 10001, `--help` works |
+
+Not done: OpenTelemetry tracing with the task id as baggage (§5.1), Compose service on the
+internal agent network and the Helm chart (Phase 1 egress work, in manar-api's deploy), CI.
