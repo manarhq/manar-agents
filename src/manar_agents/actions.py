@@ -39,7 +39,10 @@ class ActionRecord:
     outcome: str | None = None  # SUCCESS | FAILURE | UNKNOWN | None (not executed)
     withheld: bool = False
     note: str | None = None
-    data: dict[str, Any] = field(default_factory=dict)
+    data: dict[str, Any] = field(default_factory=dict)  # tool payload; never in the report
+    requested_at: str | None = None  # UTC ISO 8601, set by the graph
+    finished_at: str | None = None
+    rationale: str | None = None  # the model's own words at proposal time; not verified
 
 
 def is_withheld(data: dict[str, Any]) -> bool:

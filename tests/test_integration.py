@@ -12,6 +12,7 @@ import pytest
 from manar_agents.config import Settings
 from manar_agents.graph import mtls_client, run_incident
 from manar_agents.manar import ManarClient
+from manar_agents.report import render_report
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MANAR_INTEGRATION") != "1", reason="set MANAR_INTEGRATION=1 to run"
@@ -26,9 +27,10 @@ async def test_manifest_over_mtls():
 
 
 async def test_incident_run_end_to_end():
-    status, report = await run_incident(
+    facts = await run_incident(
         Settings.from_env(), os.environ["MANAR_TEST_TASK_ID"], os.environ["MANAR_TEST_INCIDENT_ID"]
     )
+    report = render_report(facts)
     print(report)
     assert "security.incident.get" in report
-    assert status == "completed", status
+    assert facts["status"] == "completed", facts["stop_reason"]

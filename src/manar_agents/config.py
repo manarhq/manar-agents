@@ -25,7 +25,6 @@ class Settings:
     mtls_endpoint: str = "https://127.0.0.1:3443"
     identity_dir: Path = Path(".manar-identity")
     llm_model: str = "qwen3.5:9b"
-    max_steps: int = 12
     max_tool_calls: int = 20
     run_timeout_s: float = 900.0
     # Above manar-api's LLM_UPSTREAM_TIMEOUT_MS (180 s), so a slow model surfaces as Manar's
@@ -42,7 +41,6 @@ class Settings:
             mtls_endpoint=os.environ.get("MANAR_MTLS_ENDPOINT", d.mtls_endpoint).rstrip("/"),
             identity_dir=Path(os.environ.get("MANAR_IDENTITY_DIR", str(d.identity_dir))),
             llm_model=os.environ.get("MANAR_LLM_MODEL", d.llm_model),
-            max_steps=_int("MANAR_MAX_STEPS", d.max_steps),
             max_tool_calls=_int("MANAR_MAX_TOOL_CALLS", d.max_tool_calls),
             run_timeout_s=_float("MANAR_RUN_TIMEOUT_S", d.run_timeout_s),
             http_timeout_s=_float("MANAR_HTTP_TIMEOUT_S", d.http_timeout_s),

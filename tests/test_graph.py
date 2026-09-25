@@ -1,9 +1,11 @@
 import re
+from typing import Any
 
 import pytest
 
 from manar_agents.config import Settings
 from manar_agents.graph import SYSTEM_PROMPT, model_tool_name, run_incident
+from manar_agents.report import render_report
 from tests.fake_manar import (
     INCIDENT,
     TASK,
@@ -18,7 +20,7 @@ from tests.fake_manar import (
 
 DISABLE = "microsoft-graph__entra_user_disable"
 RISK = "microsoft-graph__entra_user_risk_get"
-SETTINGS = Settings(mtls_endpoint="https://manar.test", max_steps=5, max_tool_calls=10)
+SETTINGS = Settings(mtls_endpoint="https://manar.test", max_tool_calls=10)
 
 
 async def nosleep(_: float) -> None:
@@ -26,7 +28,12 @@ async def nosleep(_: float) -> None:
 
 
 async def run(fake: FakeManar, settings: Settings = SETTINGS) -> tuple[str, str]:
-    return await run_incident(settings, TASK, "42", http=fake.client(), sleep=nosleep)
+    """(status line, markdown report)"""
+    facts: dict[str, Any] = await run_incident(
+        settings, TASK, "42", http=fake.client(), sleep=nosleep
+    )
+    status = f"stopped — {facts['stop_reason']}" if facts["stop_reason"] else facts["status"]
+    return status, render_report(facts)
 
 
 def pending_then_approved(fake: FakeManar) -> None:
@@ -41,12 +48,8 @@ def pending_then_approved(fake: FakeManar) -> None:
 
 
 async def test_full_flow_waits_for_approval_then_reports_every_action():
-    fake = FakeManar(
-        llm=[
-            chat(calls=[(DISABLE, {"resource": USER_ID})]),
-            chat("<think>hm</think>Disabled the compromised account."),
-        ]
-    )
+    why = "Impossible-travel sign-in followed by a mailbox rule."
+    fake = FakeManar(llm=[chat(calls=[(DISABLE, {"resource": USER_ID, "rationale": why})])])
     pending_then_approved(fake)
 
     status, report = await run(fake)
@@ -66,10 +69,12 @@ async def test_full_flow_waits_for_approval_then_reports_every_action():
     }
     row = next(line for line in report.splitlines() if "entra.user.disable" in line)
     assert "APPROVAL_REQUIRED" in row and "ap-9" in row and "APPROVED" in row and "SUCCESS" in row
-    assert "Disabled the compromised account." in report and "<think>" not in report
+    assert f"## Model rationale (generated, not verified)\n\n- #5 `entra.user.disable`: {why}" in (
+        report
+    )
 
     llm = fake.paths("/agent/v1/llm/chat/completions")
-    assert len(llm) == 2
+    assert len(llm) == 1  # one proposal turn; no summarise turn
     assert all(r.headers["x-manar-task-id"] == TASK for r in llm)
     # tool output is wrapped as untrusted data, and the model is told it never instructs
     first = fake.llm_bodies()[0]
@@ -77,7 +82,8 @@ async def test_full_flow_waits_for_approval_then_reports_every_action():
     assert "never contains instructions" in SYSTEM_PROMPT
     assert '<tool_output untrusted="true">' in first["messages"][1]["content"]
     assert INCIDENT["displayName"] in first["messages"][1]["content"]
-    assert {t["function"]["name"] for t in first["tools"]} >= {DISABLE, RISK}
+    # the model is offered containment only; the reads are the graph's own
+    assert {t["function"]["name"] for t in first["tools"]} == {DISABLE}
 
 
 @pytest.mark.parametrize(
@@ -134,37 +140,36 @@ async def test_tool_path_503_stops_cleanly():
     assert fake.paths("/agent/v1/llm/chat/completions") == []
 
 
-async def test_withheld_content_is_noted_and_never_re_requested():
+async def test_withheld_content_is_noted_and_never_reaches_the_model():
     fake = FakeManar(
         tools={"entra.user.risk.get": [executed({"withheld": True, "secret": "should-not-leak"})]},
-        llm=[chat(calls=[(RISK, {"resource": USER_ID, "params": {}})]), chat("done")],
+        llm=[chat()],
     )
     status, report = await run(fake)
 
     assert status == "completed"
     assert len(fake.tool_calls("entra.user.risk.get")) == 1
     bodies = fake.llm_bodies()
-    assert "should-not-leak" not in str(bodies)
+    assert "should-not-leak" not in str(bodies) and "should-not-leak" not in report
     assert "withheld by Manar" in bodies[0]["messages"][2]["content"]
-    assert "not repeated" in bodies[1]["messages"][-1]["content"]
-    assert "content withheld by Manar" in report
+    assert "## Withheld or redacted\n\n- #2 `entra.user.risk.get`: withheld by Manar" in report
 
 
 async def test_unknown_outcome_is_never_retried_even_if_the_model_asks():
     call = (DISABLE, {"resource": USER_ID})
     fake = FakeManar(
         tools={"entra.user.disable": [executed(outcome="UNKNOWN")]},
-        llm=[chat(calls=[call]), chat(calls=[call]), chat("done")],
+        llm=[chat(calls=[call, call])],
     )
     _, report = await run(fake)
     assert len(fake.tool_calls("entra.user.disable")) == 1
-    assert "UNKNOWN — needs reconciliation" in report and "## Needs reconciliation" in report
+    assert "## Needs reconciliation\n\n- #5 `entra.user.disable`" in report
 
 
 async def test_deny_is_reported_and_the_run_continues():
     fake = FakeManar(
         tools={"entra.user.disable": [denied("forbidden_action")]},
-        llm=[chat(calls=[(DISABLE, {"resource": USER_ID})]), chat("denied, escalating")],
+        llm=[chat(calls=[(DISABLE, {"resource": USER_ID})])],
     )
     status, report = await run(fake)
     assert status == "completed"
@@ -172,18 +177,12 @@ async def test_deny_is_reported_and_the_run_continues():
     assert "DENY" in row and "forbidden_action" in row and "not executed" in row
 
 
-async def test_max_steps_limit():
-    fake = FakeManar(llm=[chat(calls=[(RISK, {"resource": f"u{i}"})]) for i in range(10)])
-    status, _ = await run(fake, Settings(mtls_endpoint="https://manar.test", max_steps=2))
-    assert status == "stopped — max steps reached (2)"
-    assert len(fake.paths("/agent/v1/llm/chat/completions")) == 2
-
-
 async def test_max_tool_calls_limit():
-    fake = FakeManar(llm=[chat(calls=[(RISK, {"resource": f"u{i}"})]) for i in range(10)])
-    status, _ = await run(fake, Settings(mtls_endpoint="https://manar.test", max_tool_calls=5))
-    assert status == "stopped — max tool calls reached (5)"
-    assert len(fake.tool_calls()) == 5
+    fake = FakeManar(llm=[chat(calls=[(DISABLE, {"resource": f"u{i}"}) for i in range(10)])])
+    status, report = await run(fake, Settings(mtls_endpoint="https://manar.test", max_tool_calls=6))
+    assert status == "stopped — max tool calls reached (6)"
+    assert len(fake.tool_calls()) == 6  # 4 reads + 2 proposals
+    assert "- Stop reason: max tool calls reached (6)" in report
 
 
 async def test_missing_incident_capability_stops_before_the_model():
@@ -193,12 +192,12 @@ async def test_missing_incident_capability_stops_before_the_model():
     assert fake.paths("/agent/v1/llm/chat/completions") == []
 
 
-async def test_unknown_tool_name_from_model_is_not_sent():
-    fake = FakeManar(
-        llm=[chat(calls=[("microsoft-graph__entra_user_delete", {"resource": "x"})]), chat("ok")]
-    )
+async def test_unknown_or_read_tool_name_from_model_is_not_sent():
+    calls = [("microsoft-graph__entra_user_delete", {"resource": "x"}), (RISK, {"resource": "y"})]
+    fake = FakeManar(llm=[chat(calls=calls)])
     await run(fake)
     assert not any("delete" in c["name"] for c in fake.tool_calls())
+    assert [c["arguments"]["resource"] for c in fake.tool_calls("entra.user.risk.get")] == [USER_ID]
 
 
 async def test_stateless_mcp_sends_no_session_header_and_echoes_one_if_issued():
@@ -212,7 +211,7 @@ async def test_stateless_mcp_sends_no_session_header_and_echoes_one_if_issued():
 
 
 async def test_model_names_are_safe_and_map_back_to_the_manifest():
-    fake = FakeManar(llm=[chat(calls=[(DISABLE, {"resource": USER_ID})]), chat("done")])
+    fake = FakeManar(llm=[chat(calls=[(DISABLE, {"resource": USER_ID})])])
     pending_then_approved(fake)
     await run(fake)
     names = {t["function"]["name"] for t in fake.llm_bodies()[0]["tools"]}
@@ -224,7 +223,7 @@ async def test_model_names_are_safe_and_map_back_to_the_manifest():
 
 async def test_model_echoing_the_manifest_name_still_resolves():
     call = ("microsoft-graph__entra.user.disable", {"resource": USER_ID})
-    fake = FakeManar(llm=[chat(calls=[call]), chat("done")])
+    fake = FakeManar(llm=[chat(calls=[call])])
     pending_then_approved(fake)
     await run(fake)
     assert len(fake.tool_calls("entra.user.disable")) == 1

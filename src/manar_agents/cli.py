@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import Settings
 from .graph import run_incident
 from .identity import EnrollmentError, enroll
+from .report import render_report
 
 _LOG_FIELDS = ("action", "decision", "approval_status", "outcome", "task_id", "status")
 
@@ -46,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--task", required=True, help="Manar task id")
     p_run.add_argument("--incident", required=True, help="Defender XDR incident id")
     p_run.add_argument("--out", type=Path, help="also write the markdown report here")
+    p_run.add_argument("--json-out", type=Path, help="also write the run's facts as JSON here")
 
     args = parser.parse_args(argv)
     settings = Settings.from_env()
@@ -64,15 +66,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        status, report = asyncio.run(run_incident(settings, args.task, args.incident))
+        facts = asyncio.run(run_incident(settings, args.task, args.incident))
     except EnrollmentError as exc:
         print(exc, file=sys.stderr)
         return 1
-    log.info("run_finished", extra={"task_id": args.task, "status": status})
+    log.info("run_finished", extra={"task_id": args.task, "status": facts["status"]})
+    report = render_report(facts)
     if args.out:
         args.out.write_text(report)
+    if args.json_out:
+        args.json_out.write_text(json.dumps(facts, indent=2, default=str) + "\n")
     print(report)
-    return 0 if status == "completed" else 2
+    return 0 if facts["status"] == "completed" else 2
 
 
 if __name__ == "__main__":

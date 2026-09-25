@@ -24,7 +24,6 @@ export the variables or use your shell's tooling).
 | `MANAR_MTLS_ENDPOINT` | `https://127.0.0.1:3443` | manar-api agent listener; every call after enrollment |
 | `MANAR_IDENTITY_DIR` | `.manar-identity` (image: `/var/lib/manar-agent/identity`) | key, certificate, CA chain (0600, dir 0700) |
 | `MANAR_LLM_MODEL` | `qwen3.5:9b` | model name sent to the proxy |
-| `MANAR_MAX_STEPS` | `12` | model turns per run |
 | `MANAR_MAX_TOOL_CALLS` | `20` | tool requests per run (reads included) |
 | `MANAR_RUN_TIMEOUT_S` | `900` | wall-clock limit per run, approval waits included |
 | `MANAR_HTTP_TIMEOUT_S` | `200` | per-request timeout (above the proxy's 180 s upstream timeout) |
@@ -37,10 +36,12 @@ export the variables or use your shell's tooling).
 uv run manar-soc-agent enroll --token '<tenant>:<agent>:<secret>' --tenant <tenant> --agent <agent>
 
 # 2. Per incident (the task is created in Manar and carries the capability).
-uv run manar-soc-agent run --task <taskId> --incident <incidentId> [--out report.md]
+uv run manar-soc-agent run --task <taskId> --incident <incidentId> \
+  [--out report.md] [--json-out run.json]
 ```
 
-`run` prints the markdown report on stdout and JSON log lines on stderr. Exit code 0 means the
+`run` prints the markdown report on stdout and JSON log lines on stderr. `--json-out` writes
+the same facts as JSON (the markdown is rendered from that record). Exit code 0 means the
 run completed; 2 means it stopped (reason in the report); 1 means no identity.
 
 Docker:
@@ -72,8 +73,11 @@ volume, so the private key never leaves it.
    (`userEvidence.userAccount.azureAdUserId`, `deviceEvidence.mdeDeviceId`, up to three each):
    `entra.user.risk.get`, `entra.user.signins.list`, `defender.machine.get`, when the manifest
    has them.
-5. **Reason** (LangGraph node): the model, through `POST /agent/v1/llm/chat/completions`
-   with header `X-Manar-Task-Id`, proposes containment as tool calls.
+5. **Propose** (LangGraph node, the run's only model call): the model, through
+   `POST /agent/v1/llm/chat/completions` with header `X-Manar-Task-Id`, proposes containment
+   as tool calls in one turn. It is offered only the manifest's mutating/destructive tools;
+   each call carries a `rationale` argument (one sentence, kept for the report, never sent to
+   Manar). A reply without tool calls means nothing is proposed.
 6. **Act**: each tool call goes to the governed MCP server
    (`POST /agent/v1/tasks/{taskId}/mcp`, `tools/call` with `{resource, params}`; the model's
    safe name is mapped back to the manifest name `<toolId>__<actionId>`):
@@ -82,11 +86,20 @@ volume, so the private key never leaves it.
      `APPROVED`/`DENIED`/`EXPIRED` (or past `expiresAt` + 60 s, or the run deadline). On
      `APPROVED` with a `grantToken` it redeems **once** via `POST /agent/v1/tools/invoke`
      `{taskId, toolId, actionId, resource, params, grantToken}` with the same request.
-   - `DENIED` (`isError`) → recorded; the model is told and continues.
-   Results go back to the model wrapped in `<tool_output untrusted="true">`. Steps 5–6 repeat
-   until the model answers without tool calls or a limit is hit.
-7. **Report**: markdown with the model's summary (labelled as model-written) and one row per
-   action: Manar's decision, approval id, approval result, outcome, notes.
+   - `DENIED` (`isError`) → recorded, not executed.
+   The model is not called again: there is no follow-up proposal and no summarising turn.
+7. **Report**, built only from the agent's records of Manar's responses:
+   - header: incident id, task id, run status, stop reason (if stopped), totals (reads,
+     mutating, per decision, per outcome, withheld);
+   - one row per read and action: action, resource, mutating, Manar decision, reason, approval
+     id, approval outcome, execution outcome (`SUCCESS`/`FAILURE`/`UNKNOWN`/`not executed`),
+     requested and finished timestamps (UTC), notes;
+   - **Withheld or redacted**: which results Manar withheld and why (DLP finding types);
+   - **Needs reconciliation**: every `UNKNOWN` outcome with its resource and params;
+   - **Model rationale (generated, not verified)**: the model's one-sentence reason per
+     proposed action, captured from its own tool-call turn. This is the only model text in
+     the report: no summary, no timeline, no questions. (The first live run's model summary
+     called a completed isolation "pending" and invented a timeline, so it was removed.)
 
 ### Safety rules the code enforces
 
@@ -127,6 +140,9 @@ volume, so the private key never leaves it.
 - **Deterministic fetch and evidence, model for containment.** A 9B local model is reliable at
   choosing among a few containment tools, less so at driving the investigation; the reads are
   cheap and fixed, and they still go through Manar and appear in the report.
+- **One model call per run.** The model proposes once; it does not see Manar's decisions, so
+  it cannot propose an alternative after a denial (a human decides the next step from the
+  report). This saves the summarising call and its tokens.
 - **Identity on disk in plain PEM with 0600**, not the passphrase-encrypted file sdk-node uses:
   a passphrase would be a second secret in the agent, which the workspace rules forbid.
 
@@ -149,7 +165,7 @@ it.
 |---|---|
 | CSR, enrollment, identity files, TLS context | unit tests with a test CA; the real `POST /agents/enroll` answered 401 to a bogus token |
 | Manifest, MCP `tools/call`, approvals, redemption, LLM proxy | `tests/fake_manar.py`, reconciled with the "Agent contract" section of manar-api `docs/adr/ADR-0002-llm-proxy.md`; live run: `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
-| Graph with `qwen3.5:9b` | one local smoke run: fake Manar tools, LLM calls forwarded to Ollama by the fake proxy; the model chose `entra.user.disable`, waited for approval, and wrote the summary |
+| Graph with `qwen3.5:9b` | one local smoke run: fake Manar tools, LLM calls forwarded to Ollama by the fake proxy; the model chose `entra.user.disable`, waited for approval, and wrote the summary (before the facts-only report) |
 | Live, end to end (2026-09-25) | manar-api `feat/phase-1-agent-runtime` + Microsoft DEMO FIXTURE + `qwen3.5:9b`: enroll, manifest, reads, approval (one approved and executed, one denied), report. Needed a local patch because Manar's result DLP redacts every Graph payload that contains an email; see `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Image | builds, runs as uid 10001, `--help` works |
 
