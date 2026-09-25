@@ -49,6 +49,17 @@ def is_withheld(data: dict[str, Any]) -> bool:
     return any(c.get("withheld") is True or c.get("redacted") is True for c in candidates)
 
 
+def withheld_why(data: dict[str, Any]) -> str:
+    """Operator-facing reason for withheld content, e.g. ``redacted by Manar DLP (TYPE_EMAIL)``."""
+    inner = data.get("data")
+    body = inner if isinstance(inner, dict) else data
+    if body.get("redacted") is True:
+        types = body.get("findingTypes")
+        kinds = ", ".join(map(str, types)) if isinstance(types, list) and types else "unspecified"
+        return f"redacted by Manar DLP ({kinds})"
+    return "withheld by Manar"
+
+
 def _expired(approval: Approval) -> bool:
     if not approval.expires_at:
         return False
@@ -93,6 +104,8 @@ def _apply_executed(record: ActionRecord, result: ToolResult) -> None:
     record.withheld = is_withheld(result.data)
     if result.outcome == "UNKNOWN":
         record.note = "needs reconciliation: Manar could not confirm the outcome; not retried"
+    elif result.outcome == "FAILURE" and isinstance(result.data.get("errorMessage"), str):
+        record.note = f"tool failed: {result.data['errorMessage']}"
 
 
 async def execute_action(

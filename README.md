@@ -27,7 +27,7 @@ export the variables or use your shell's tooling).
 | `MANAR_MAX_STEPS` | `12` | model turns per run |
 | `MANAR_MAX_TOOL_CALLS` | `20` | tool requests per run (reads included) |
 | `MANAR_RUN_TIMEOUT_S` | `900` | wall-clock limit per run, approval waits included |
-| `MANAR_HTTP_TIMEOUT_S` | `120` | per-request timeout |
+| `MANAR_HTTP_TIMEOUT_S` | `200` | per-request timeout (above the proxy's 180 s upstream timeout) |
 | `MANAR_APPROVAL_POLL_INITIAL_S` / `_MAX_S` | `2` / `30` | approval polling backoff (x1.5) |
 
 ## Usage
@@ -75,7 +75,8 @@ volume, so the private key never leaves it.
 5. **Reason** (LangGraph node): the model, through `POST /agent/v1/llm/chat/completions`
    with header `X-Manar-Task-Id`, proposes containment as tool calls.
 6. **Act**: each tool call goes to the governed MCP server
-   (`POST /agent/v1/tasks/{taskId}/mcp`, `tools/call` with `{resource, params}`):
+   (`POST /agent/v1/tasks/{taskId}/mcp`, `tools/call` with `{resource, params}`; the model's
+   safe name is mapped back to the manifest name `<toolId>__<actionId>`):
    - `EXECUTED` → Manar allowed it; outcome recorded (`SUCCESS`/`FAILURE`/`UNKNOWN`).
    - `PENDING` → the agent polls `GET /agent/v1/approvals/{approvalId}` with backoff until
      `APPROVED`/`DENIED`/`EXPIRED` (or past `expiresAt` + 60 s, or the run deadline). On
@@ -89,9 +90,16 @@ volume, so the private key never leaves it.
 
 ### Safety rules the code enforces
 
-- **Stop, never loop**: LLM proxy `403 {decision: "DENY"}`, `503`
-  (`enforcement_dependency_unavailable`), `429`/`llm_budget_exhausted`, and a `503`/`429`/`401`
-  on any Manar call end the run cleanly with a report. `max_retries=0` on the OpenAI client.
+- **Stop, never loop**: LLM proxy `403 {decision: "DENY"}` (task gate or `dlp_policy_violation`),
+  `429 llm_budget_exhausted`, `502 llm_upstream_unavailable`, `503`
+  (`enforcement_dependency_unavailable`, also as an MCP `DENIED` reason), and a `503`/`429`/`401`
+  on any Manar call end the run cleanly with a report line that names the reason.
+  `max_retries=0` on the OpenAI client. The contract calls the 503 retryable with backoff;
+  **V1 deliberately stops** and leaves the rerun to a human.
+- **Refusals are decisions**: an MCP `isError` result or a JSON-RPC error whose `data.status` is
+  `DENIED` is recorded as `DENY` with its reason; a grant rejected at redemption (`403 grant_*`)
+  or a `404`/`409` there is recorded as not executed. Any other JSON-RPC error on a mutating
+  call is `UNKNOWN`.
 - **UNKNOWN is never retried**: Manar's `UNKNOWN`, a transport failure on a mutating call, a
   failed grant redemption, or a run timeout during a mutating call are all reported as
   "UNKNOWN — needs reconciliation". The same mutating request is never sent twice in a run.
@@ -108,7 +116,8 @@ volume, so the private key never leaves it.
   result into text for a `ToolNode`; we need the raw `structuredContent` (`PENDING` carries the
   approval id that drives the wait), the HTTP status of the POST (503 must stop the run), and a
   guarantee of no retries. `ManarClient` sends `initialize`, `notifications/initialized` and
-  `tools/call`, keeps `Mcp-Session-Id`, and accepts JSON or SSE responses. The LangChain tool
+  `tools/call`, and accepts JSON or SSE responses. manar-api's server is stateless (no
+  `Mcp-Session-Id`); the client echoes one only if a server issues it. The LangChain tool
   schemas are built from the manifest and bound with `bind_tools`; the graph's `act` node
   executes the calls itself.
 - **mTLS into LangChain**: `ChatOpenAI(base_url=<mtls>/agent/v1/llm,
@@ -139,8 +148,9 @@ it.
 | Piece | Verified how |
 |---|---|
 | CSR, enrollment, identity files, TLS context | unit tests with a test CA; the real `POST /agents/enroll` answered 401 to a bogus token |
-| Manifest, MCP `tools/call`, approvals, redemption, LLM proxy | **fake only** (`tests/fake_manar.py`, written from the contract); the Phase 1 endpoints were not running |
+| Manifest, MCP `tools/call`, approvals, redemption, LLM proxy | `tests/fake_manar.py`, reconciled with the "Agent contract" section of manar-api `docs/adr/ADR-0002-llm-proxy.md`; live run: `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Graph with `qwen3.5:9b` | one local smoke run: fake Manar tools, LLM calls forwarded to Ollama by the fake proxy; the model chose `entra.user.disable`, waited for approval, and wrote the summary |
+| Live, end to end (2026-09-25) | manar-api `feat/phase-1-agent-runtime` + Microsoft DEMO FIXTURE + `qwen3.5:9b`: enroll, manifest, reads, approval (one approved and executed, one denied), report. Needed a local patch because Manar's result DLP redacts every Graph payload that contains an email; see `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Image | builds, runs as uid 10001, `--help` works |
 
 Not done: OpenTelemetry tracing with the task id as baggage (§5.1), Compose service on the

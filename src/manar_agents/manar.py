@@ -8,6 +8,10 @@ JSON-RPC client written here instead of the ``mcp`` SDK: we need the raw ``struc
 (PENDING carries the approval id), the HTTP status of the POST (503 must stop the run), and no
 hidden retries. Grant redemption uses ``POST /agent/v1/tools/invoke``, which is where manar-api
 validates grant tokens.
+
+The contract is the "Agent contract" section of manar-api ``docs/adr/ADR-0002-llm-proxy.md``.
+The MCP server is stateless (no ``Mcp-Session-Id``); we still send ``initialize`` and echo a
+session id if a server ever issues one, so both behaviours work.
 """
 
 from __future__ import annotations
@@ -47,7 +51,8 @@ class ManifestTool(BaseModel):
     input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
     mutating: bool
     destructive: bool
-    resource_selector: Any = Field(default=None, alias="resourceSelector")
+    # Every resource pattern the grant set allows for this action; "*" means any.
+    resource_selector: list[str] = Field(default_factory=list, alias="resourceSelector")
 
 
 class Approval(BaseModel):
@@ -127,11 +132,25 @@ def _reason(body: Any, default: str) -> str:
     return default
 
 
+def _denied(data: Any) -> str | None:
+    """The DENIED reason from a JSON-RPC ``error.data`` (task-gate refusal), else None."""
+    if isinstance(data, dict) and data.get("status") == "DENIED":
+        return str(data.get("reason", "denied"))
+    return None
+
+
 def _raise_for_stop(resp: httpx2.Response) -> None:
-    """Statuses that end the run: never retried, never treated as a tool outcome."""
+    """Statuses that end the run: never retried, never treated as a tool outcome.
+
+    The contract calls a 503 (``enforcement_dependency_unavailable``) retryable with backoff;
+    V1 deliberately stops cleanly instead, so a human reruns the task.
+    """
     body = _json(resp)
     if resp.status_code == 503:
-        raise ManarStop(_reason(body, "enforcement_dependency_unavailable"))
+        reason = _reason(body, "enforcement_dependency_unavailable")
+        if isinstance(body, dict) and isinstance(body.get("dependency"), str):
+            reason += f" (dependency: {body['dependency']})"
+        raise ManarStop(reason)
     if resp.status_code == 429:
         raise ManarStop(_reason(body, "rate_or_budget_limited"))
     if resp.status_code == 401:
@@ -164,14 +183,22 @@ class ManarClient:
             "tools/call",
             {"name": tool.name, "arguments": {"resource": resource, "params": params}},
         )
-        if "error" in msg:
-            raise ManarError(f"MCP error: {_reason(msg['error'], 'unknown')}")
+        error = msg.get("error")
+        if isinstance(error, dict):
+            reason = _denied(error.get("data"))
+            if reason is not None:
+                return ToolResult("DENIED", reason=reason)
+            # Anything else may have happened after dispatch: the caller treats it as UNKNOWN.
+            raise ManarError(f"MCP error: {_reason(error, 'unknown')}")
         result = msg.get("result")
         if not isinstance(result, dict):
             raise ManarError("MCP result missing")
-        return parse_tool_result(
+        parsed = parse_tool_result(
             result.get("structuredContent"), is_error=bool(result.get("isError"))
         )
+        if parsed.status == "DENIED" and parsed.reason == "enforcement_dependency_unavailable":
+            raise ManarStop(parsed.reason)  # V1: stop cleanly, as for the HTTP 503
+        return parsed
 
     async def get_approval(self, approval_id: str) -> Approval:
         resp = await self._request("GET", f"/agent/v1/approvals/{approval_id}")
@@ -198,8 +225,11 @@ class ManarClient:
         )
         _raise_for_stop(resp)
         body = _json(resp)
-        if resp.status_code == 403:
+        if resp.status_code == 403:  # grant_* reasons, kill switches, task state
             return ToolResult("DENIED", reason=_reason(body, "denied"))
+        if resp.status_code in (404, 409):  # refused before execution
+            default = "tool_not_found" if resp.status_code == 404 else "tool_disabled"
+            return ToolResult("DENIED", reason=_reason(body, default))
         if resp.status_code == 202:
             return parse_tool_result({"status": "PENDING", **(body or {})})
         if resp.status_code == 200:
@@ -225,8 +255,9 @@ class ManarClient:
                 "clientInfo": {"name": "manar-soc-agent", "version": "0.1.0"},
             },
         )
-        if "error" in msg:
-            raise ManarStop("mcp_initialize_failed")
+        error = msg.get("error")
+        if isinstance(error, dict):
+            raise ManarStop(_denied(error.get("data")) or "mcp_initialize_failed")
         await self._post_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self._mcp_ready = True
 

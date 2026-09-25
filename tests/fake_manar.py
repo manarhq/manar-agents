@@ -1,8 +1,11 @@
 """An in-process fake of manar-api's agent surface, served through httpx2.MockTransport.
 
 The real ManarClient and the real ChatOpenAI run against it, so the wire handling (paths,
-headers, status codes, MCP JSON-RPC, no retries) is what gets tested. It implements the contract
-in the README, not manar-api's code.
+headers, status codes, MCP JSON-RPC, no retries) is what gets tested. It implements the
+"Agent contract" section of manar-api docs/adr/ADR-0002-llm-proxy.md, not manar-api's code:
+stateless MCP (no Mcp-Session-Id unless ``session_id`` is set), tools/call results with
+``success``/``status``/``outcome``, JSON-RPC ``error.data = {status: DENIED}`` refusals,
+approval polls that carry ``grantToken`` only when APPROVED and usable.
 """
 
 from __future__ import annotations
@@ -40,17 +43,22 @@ INCIDENT = {
 
 
 def manifest_entry(
-    action_id: str, *, mutating: bool = False, destructive: bool = False
+    action_id: str,
+    *,
+    mutating: bool = False,
+    destructive: bool = False,
+    tool_id: str = "microsoft-graph",
+    selector: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
-        "name": f"msgraph__{action_id}",
-        "toolId": "msgraph",
+        "name": f"{tool_id}__{action_id}",
+        "toolId": tool_id,
         "actionId": action_id,
         "description": f"fake {action_id}",
-        "inputSchema": {"type": "object"},
+        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}},
         "mutating": mutating,
         "destructive": destructive,
-        "resourceSelector": ".*",
+        "resourceSelector": selector if selector is not None else ["*"],
     }
 
 
@@ -58,13 +66,52 @@ DEFAULT_MANIFEST = [
     manifest_entry("security.incident.get"),
     manifest_entry("entra.user.risk.get"),
     manifest_entry("entra.user.signins.list"),
-    manifest_entry("defender.machine.get"),
+    manifest_entry("defender.machine.get", tool_id="microsoft-defender"),
     manifest_entry("entra.user.disable", mutating=True, destructive=True),
 ]
 
 
 def executed(data: Any = None, outcome: str = "SUCCESS") -> dict[str, Any]:
-    return {"status": "EXECUTED", "outcome": outcome, "data": data if data is not None else {}}
+    """MCP structuredContent of an executed call (ADR-0002 section C)."""
+    if outcome == "SUCCESS":
+        body: dict[str, Any] = {"success": True, "data": data if data is not None else {}}
+    elif outcome == "FAILURE":
+        body = {"success": False, "errorMessage": "HTTP 404"}
+    else:
+        body = {"success": False, "errorMessage": "timeout", "outcomeUnknown": True}
+    return {**body, "status": "EXECUTED", "outcome": outcome}
+
+
+def denied(reason: str) -> dict[str, Any]:
+    return {"status": "DENIED", "reason": reason}
+
+
+def rpc_denied(reason: str) -> dict[str, Any]:
+    """A task-gate refusal as a JSON-RPC error (what tools/list returns)."""
+    return {
+        "code": -32600,
+        "message": f"MCP error -32600: DENY: {reason}",
+        "data": {"status": "DENIED", "reason": reason},
+    }
+
+
+def approval(approval_id: str, status: str, **extra: Any) -> dict[str, Any]:
+    """GET /agent/v1/approvals/{id}; pass grantToken=... only for a usable APPROVED."""
+    body: dict[str, Any] = {
+        "id": approval_id,
+        "status": status,
+        "taskId": TASK,
+        "toolId": "microsoft-graph",
+        "actionId": "entra.user.disable",
+        "resource": USER_ID,
+        "riskScore": 62,
+        "requestedAt": "2026-09-25T16:04:10.000Z",
+        "expiresAt": "2999-01-01T00:00:00.000Z",
+        **extra,
+    }
+    if "grantToken" in extra:
+        body.setdefault("grantExpiresAt", "2999-01-01T00:05:00.000Z")
+    return body
 
 
 def chat(
@@ -103,8 +150,10 @@ class Reply:
 @dataclass
 class FakeManar:
     manifest: list[dict[str, Any]] = field(default_factory=lambda: list(DEFAULT_MANIFEST))
-    # action id -> queue of structuredContent dicts / Reply / Exception (last one repeats)
+    # action id -> queue of structuredContent dicts / Reply / Exception / {"error": ...}
+    # (a JSON-RPC error object); the last item repeats
     tools: dict[str, list[Any]] = field(default_factory=dict)
+    session_id: str | None = None  # the real server is stateless and never sets one
     approvals: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     redeem: list[Any] = field(default_factory=list)
     llm: list[Any] = field(default_factory=list)
@@ -162,22 +211,34 @@ class FakeManar:
         return httpx2.Response(404, json={"message": "not found"})
 
     def _mcp(self, msg: dict[str, Any]) -> httpx2.Response:
+        headers = {"Mcp-Session-Id": self.session_id} if self.session_id else {}
         if msg["method"] == "initialize":
             return httpx2.Response(
                 200,
                 json={
                     "jsonrpc": "2.0",
                     "id": msg["id"],
-                    "result": {"protocolVersion": "2025-06-18"},
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "manar-governed-mcp", "version": "1.0.0"},
+                    },
                 },
-                headers={"Mcp-Session-Id": "sess-1"},
+                headers=headers,
             )
         if msg["method"] == "notifications/initialized":
             return httpx2.Response(202)
-        action_id = msg["params"]["name"].split("__", 1)[1]
-        item = self._pop(self.tools.get(action_id, [executed({"ok": True})]))
+        tool_id, action_id = msg["params"]["name"].split("__", 1)
+        if not any(t["toolId"] == tool_id and t["actionId"] == action_id for t in self.manifest):
+            item: Any = denied("tool_not_found")
+        else:
+            item = self._pop(self.tools.get(action_id, [executed({"ok": True})]))
         if isinstance(item, Exception | Reply):
             return self._respond(item)
+        if "error" in item:
+            return httpx2.Response(
+                200, json={"jsonrpc": "2.0", "id": msg["id"], "error": item["error"]}
+            )
         is_error = item.get("status") == "DENIED"
         return httpx2.Response(
             200,

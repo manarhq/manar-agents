@@ -17,8 +17,8 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
 | Lint | `uv run ruff check .` | pass |
 | Format check | `uv run ruff format --check .` | pass |
 | Typecheck | `uv run mypy` | 15 files, no issues |
-| Tests | `uv run pytest -q` | 30 passed, 2 skipped (integration) |
-| Integration | `MANAR_INTEGRATION=1 MANAR_TEST_TASK_ID=… MANAR_TEST_INCIDENT_ID=… uv run pytest tests/test_integration.py` | not run yet (needs the Phase 1 endpoints) |
+| Tests | `uv run pytest -q` | 44 passed, 2 skipped (integration) |
+| Integration | `MANAR_INTEGRATION=1 MANAR_TEST_TASK_ID=… MANAR_TEST_INCIDENT_ID=… uv run pytest tests/test_integration.py` | manifest test passed live 2026-09-25; full run: `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Enroll | `uv run manar-soc-agent enroll --token … --tenant … --agent …` | |
 | Run | `uv run manar-soc-agent run --task … --incident … [--out report.md]` | |
 | Image | `docker build -t manar-agents .` | builds; runs as uid 10001 |
@@ -35,7 +35,9 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
 - `src/manar_agents/graph.py` — LangGraph: fetch_incident → gather_evidence → reason ⇄ act;
   run limits; `run_incident()`.
 - `src/manar_agents/report.py` — markdown report. `cli.py` — `manar-soc-agent`.
-- `tests/fake_manar.py` — fake manar-api over `httpx2.MockTransport` (contract, not manar-api code).
+- `tests/fake_manar.py` — fake manar-api over `httpx2.MockTransport`. It follows the "Agent
+  contract" section of manar-api `docs/adr/ADR-0002-llm-proxy.md` (the authority), not
+  manar-api code; change both together.
 
 ## Rules for this repo
 
