@@ -1,11 +1,23 @@
+import re
+
 import pytest
 
 from manar_agents.config import Settings
-from manar_agents.graph import SYSTEM_PROMPT, run_incident
-from tests.fake_manar import INCIDENT, TASK, USER_ID, FakeManar, Reply, chat, executed
+from manar_agents.graph import SYSTEM_PROMPT, model_tool_name, run_incident
+from tests.fake_manar import (
+    INCIDENT,
+    TASK,
+    USER_ID,
+    FakeManar,
+    Reply,
+    approval,
+    chat,
+    denied,
+    executed,
+)
 
-DISABLE = "msgraph__entra_user_disable"
-RISK = "msgraph__entra_user_risk_get"
+DISABLE = "microsoft-graph__entra_user_disable"
+RISK = "microsoft-graph__entra_user_risk_get"
 SETTINGS = Settings(mtls_endpoint="https://manar.test", max_steps=5, max_tool_calls=10)
 
 
@@ -22,8 +34,8 @@ def pending_then_approved(fake: FakeManar) -> None:
         {"status": "PENDING", "approvalId": "ap-9", "reason": "privileged_user", "riskScore": 85}
     ]
     fake.approvals["ap-9"] = [
-        {"id": "ap-9", "status": "PENDING"},
-        {"id": "ap-9", "status": "APPROVED", "grantToken": "g-9"},
+        approval("ap-9", "PENDING"),
+        approval("ap-9", "APPROVED", grantToken="g-9"),
     ]
     fake.redeem = [{"success": True, "data": {"accountEnabled": False}}]
 
@@ -42,11 +54,11 @@ async def test_full_flow_waits_for_approval_then_reports_every_action():
     assert status == "completed"
     # fetch incident + 3 evidence reads + 1 containment
     assert [c["name"] for c in fake.tool_calls()] == [
-        "msgraph__security.incident.get",
-        "msgraph__entra.user.risk.get",
-        "msgraph__entra.user.signins.list",
-        "msgraph__defender.machine.get",
-        "msgraph__entra.user.disable",
+        "microsoft-graph__security.incident.get",
+        "microsoft-graph__entra.user.risk.get",
+        "microsoft-graph__entra.user.signins.list",
+        "microsoft-defender__defender.machine.get",
+        "microsoft-graph__entra.user.disable",
     ]
     assert fake.tool_calls("security.incident.get")[0]["arguments"] == {
         "resource": "42",
@@ -76,10 +88,29 @@ async def test_full_flow_waits_for_approval_then_reports_every_action():
             "DENY: model_not_allowed",
         ),
         (
-            Reply(503, {"reason": "enforcement_dependency_unavailable"}),
-            "enforcement_dependency_unavailable",
+            Reply(
+                503,
+                {
+                    "statusCode": 503,
+                    "error": "Service Unavailable",
+                    "reason": "enforcement_dependency_unavailable",
+                    "dependency": "dlp-advisory",
+                },
+            ),
+            "enforcement_dependency_unavailable (dependency: dlp-advisory)",
         ),
-        (Reply(429, {"reason": "llm_budget_exhausted"}), "llm_budget_exhausted"),
+        (
+            Reply(429, {"decision": "DENY", "reason": "llm_budget_exhausted"}),
+            "DENY: llm_budget_exhausted — the task's LLM token budget is used up",
+        ),
+        (
+            Reply(502, {"reason": "llm_upstream_unavailable"}),
+            "llm_upstream_unavailable — the model provider is down",
+        ),
+        (
+            Reply(403, {"decision": "DENY", "reason": "dlp_policy_violation"}),
+            "DENY: dlp_policy_violation — Manar DLP found a credential",
+        ),
     ],
 )
 async def test_llm_proxy_refusal_stops_cleanly_without_retry(reply, expected):
@@ -93,7 +124,9 @@ async def test_llm_proxy_refusal_stops_cleanly_without_retry(reply, expected):
 async def test_tool_path_503_stops_cleanly():
     fake = FakeManar(
         tools={
-            "security.incident.get": [Reply(503, {"reason": "enforcement_dependency_unavailable"})]
+            "security.incident.get": [
+                Reply(503, {"reason": "enforcement_dependency_unavailable", "dependency": "x"})
+            ]
         }
     )
     status, _ = await run(fake)
@@ -130,7 +163,7 @@ async def test_unknown_outcome_is_never_retried_even_if_the_model_asks():
 
 async def test_deny_is_reported_and_the_run_continues():
     fake = FakeManar(
-        tools={"entra.user.disable": [{"status": "DENIED", "reason": "forbidden_action"}]},
+        tools={"entra.user.disable": [denied("forbidden_action")]},
         llm=[chat(calls=[(DISABLE, {"resource": USER_ID})]), chat("denied, escalating")],
     )
     status, report = await run(fake)
@@ -162,7 +195,44 @@ async def test_missing_incident_capability_stops_before_the_model():
 
 async def test_unknown_tool_name_from_model_is_not_sent():
     fake = FakeManar(
-        llm=[chat(calls=[("msgraph__entra_user_delete", {"resource": "x"})]), chat("ok")]
+        llm=[chat(calls=[("microsoft-graph__entra_user_delete", {"resource": "x"})]), chat("ok")]
     )
     await run(fake)
     assert not any("delete" in c["name"] for c in fake.tool_calls())
+
+
+async def test_stateless_mcp_sends_no_session_header_and_echoes_one_if_issued():
+    fake = FakeManar(llm=[chat("nothing to do")])
+    await run(fake)
+    assert all("mcp-session-id" not in r.headers for r in fake.paths("/mcp"))
+
+    fake = FakeManar(llm=[chat("nothing to do")], session_id="s-1")
+    await run(fake)
+    assert [r.headers.get("mcp-session-id") for r in fake.paths("/mcp")][-1] == "s-1"
+
+
+async def test_model_names_are_safe_and_map_back_to_the_manifest():
+    fake = FakeManar(llm=[chat(calls=[(DISABLE, {"resource": USER_ID})]), chat("done")])
+    pending_then_approved(fake)
+    await run(fake)
+    names = {t["function"]["name"] for t in fake.llm_bodies()[0]["tools"]}
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", n) for n in names)
+    assert fake.tool_calls("entra.user.disable")[0]["name"] == "microsoft-graph__entra.user.disable"
+    desc = fake.llm_bodies()[0]["tools"][0]["function"]["parameters"]["properties"]["resource"]
+    assert desc["description"].endswith("Allowed: any")
+
+
+async def test_model_echoing_the_manifest_name_still_resolves():
+    call = ("microsoft-graph__entra.user.disable", {"resource": USER_ID})
+    fake = FakeManar(llm=[chat(calls=[call]), chat("done")])
+    pending_then_approved(fake)
+    await run(fake)
+    assert len(fake.tool_calls("entra.user.disable")) == 1
+
+
+def test_model_tool_name_limits_and_collisions():
+    taken: set[str] = set()
+    long = "t" * 40 + "__" + "a.b" * 20
+    first, second = model_tool_name(long, taken), model_tool_name(long, taken)
+    assert first != second and all(len(n) <= 64 for n in (first, second))
+    assert model_tool_name("x__a.b", taken) != model_tool_name("x__a_b", taken)

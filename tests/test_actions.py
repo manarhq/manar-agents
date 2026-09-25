@@ -5,7 +5,16 @@ import pytest
 
 from manar_agents.actions import execute_action, is_withheld
 from manar_agents.manar import ManarClient, ManarStop, ManifestTool
-from tests.fake_manar import TASK, FakeManar, Reply, executed, manifest_entry
+from tests.fake_manar import (
+    TASK,
+    FakeManar,
+    Reply,
+    denied,
+    executed,
+    manifest_entry,
+    rpc_denied,
+)
+from tests.fake_manar import approval as fake_approval
 
 DISABLE = ManifestTool.model_validate(
     manifest_entry("entra.user.disable", mutating=True, destructive=True)
@@ -14,8 +23,8 @@ READ = ManifestTool.model_validate(manifest_entry("entra.user.risk.get"))
 PENDING = {"status": "PENDING", "approvalId": "ap-1", "reason": "privileged_user", "riskScore": 80}
 
 
-def approval(status: str, **extra: str) -> dict[str, str]:
-    return {"id": "ap-1", "status": status, "expiresAt": "2999-01-01T00:00:00Z", **extra}
+def approval(status: str, **extra: str) -> dict[str, object]:
+    return fake_approval("ap-1", status, **extra)
 
 
 class Clock:
@@ -71,7 +80,7 @@ async def test_approved_is_redeemed_once_with_the_same_request():
     [redeem] = fake.paths("/agent/v1/tools/invoke")
     assert json.loads(redeem.content) == {
         "taskId": TASK,
-        "toolId": "msgraph",
+        "toolId": "microsoft-graph",
         "actionId": "entra.user.disable",
         "resource": "user-1",
         "params": {"why": "x"},
@@ -91,7 +100,7 @@ async def test_denied_or_expired_is_recorded_and_never_redeemed(status):
 
 
 async def test_past_expiry_counts_as_expired_even_if_still_pending():
-    stale = {"id": "ap-1", "status": "PENDING", "expiresAt": "2000-01-01T00:00:00Z"}
+    stale = approval("PENDING", expiresAt="2000-01-01T00:00:00.000Z")
     fake = FakeManar(tools={"entra.user.disable": [PENDING]}, approvals={"ap-1": [stale]})
     record, _ = await run(fake)
     assert record.approval_status == "EXPIRED"
@@ -153,17 +162,65 @@ async def test_redeem_unknown_from_broker_shape():
 
 
 async def test_deny_is_a_decision_not_an_error():
-    fake = FakeManar(
-        tools={"entra.user.disable": [{"status": "DENIED", "reason": "forbidden_action"}]}
-    )
+    fake = FakeManar(tools={"entra.user.disable": [denied("forbidden_action")]})
     record, _ = await run(fake)
     assert (record.decision, record.reason, record.outcome) == ("DENY", "forbidden_action", None)
 
 
-async def test_503_from_manar_stops_the_run():
-    reply = Reply(503, {"reason": "enforcement_dependency_unavailable"})
-    fake = FakeManar(tools={"entra.user.disable": [reply]})
+async def test_jsonrpc_task_gate_refusal_is_a_deny_not_unknown():
+    fake = FakeManar(tools={"entra.user.disable": [{"error": rpc_denied("not_assigned_agent")}]})
+    record, _ = await run(fake)
+    assert (record.decision, record.reason, record.outcome) == (
+        "DENY",
+        "not_assigned_agent",
+        None,
+    )
+
+
+async def test_other_jsonrpc_error_on_mutating_call_is_unknown():
+    fake = FakeManar(tools={"entra.user.disable": [{"error": {"code": -32603, "message": "x"}}]})
+    record, _ = await run(fake)
+    assert record.outcome == "UNKNOWN"
+
+
+async def test_dependency_unavailable_as_mcp_deny_stops_the_run():
+    fake = FakeManar(tools={"entra.user.disable": [denied("enforcement_dependency_unavailable")]})
     with pytest.raises(ManarStop, match="enforcement_dependency_unavailable"):
+        await run(fake)
+
+
+async def test_failure_carries_the_error_message():
+    fake = FakeManar(tools={"entra.user.disable": [executed(outcome="FAILURE")]})
+    record, _ = await run(fake)
+    assert record.outcome == "FAILURE" and record.note == "tool failed: HTTP 404"
+
+
+@pytest.mark.parametrize("reason", ["grant_already_consumed", "grant_expired", "grant_mismatch"])
+async def test_rejected_grant_is_recorded_and_not_retried(reason):
+    fake = FakeManar(
+        tools={"entra.user.disable": [PENDING]},
+        approvals={"ap-1": [approval("APPROVED", grantToken="g-1")]},
+        redeem=[Reply(403, {"decision": "DENY", "reason": reason})],
+    )
+    record, _ = await run(fake)
+    assert record.outcome is None and reason in (record.note or "")
+    assert len(fake.paths("/agent/v1/tools/invoke")) == 1
+
+
+async def test_503_from_manar_stops_the_run():
+    reply = Reply(
+        503,
+        {
+            "statusCode": 503,
+            "error": "Service Unavailable",
+            "reason": "enforcement_dependency_unavailable",
+            "dependency": "tenant-db",
+        },
+    )
+    fake = FakeManar(tools={"entra.user.disable": [reply]})
+    with pytest.raises(
+        ManarStop, match=r"enforcement_dependency_unavailable \(dependency: tenant-db"
+    ):
         await run(fake)
 
 

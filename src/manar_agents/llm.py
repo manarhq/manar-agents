@@ -26,17 +26,35 @@ def build_llm(http: httpx2.AsyncClient, base_url: str, model: str, task_id: str)
     )
 
 
+# ADR-0002 section A: every one of these ends the run (no retry in V1).
+EXPLAIN = {
+    "llm_budget_exhausted": "the task's LLM token budget is used up (final for this task)",
+    "llm_upstream_unavailable": "the model provider is down, timed out or answered non-2xx",
+    "dlp_policy_violation": "Manar DLP found a credential in the prompt; it was not sent",
+    "enforcement_dependency_unavailable": "a Manar control could not be evaluated; "
+    "rerun later (V1 stops instead of retrying)",
+}
+
+
 def stop_reason(exc: Exception) -> str:
     """Map an LLM-call failure to the reason recorded in the report."""
     if isinstance(exc, openai.APIStatusError):
-        body: Any = exc.body
+        # Not exc.body: openai replaces the body with body["error"], which for Nest errors is
+        # the string "Service Unavailable" and loses Manar's reason.
+        try:
+            body: Any = exc.response.json()
+        except ValueError:
+            body = exc.body
         if isinstance(body, dict):
             error = body.get("error")
             detail: dict[str, Any] = error if isinstance(error, dict) else body
             reason = detail.get("reason") or detail.get("code") or detail.get("message")
             if isinstance(reason, str) and reason:
                 decision = body.get("decision")
-                return f"{decision}: {reason}" if decision else reason
+                text = f"{decision}: {reason}" if decision else reason
+                if isinstance(body.get("dependency"), str):
+                    text += f" (dependency: {body['dependency']})"
+                return f"{text} — {EXPLAIN[reason]}" if reason in EXPLAIN else text
         return f"llm_proxy_http_{exc.status_code}"
     if isinstance(exc, openai.APIConnectionError):
         return "llm_proxy_unreachable"

@@ -91,6 +91,12 @@ class Run:
     def by_action(self, action_id: str) -> ManifestTool | None:
         return next((t for t in self.tools.values() if t.action_id == action_id), None)
 
+    def lookup(self, name: str) -> ManifestTool | None:
+        """Model-facing name first; a model may also echo the manifest name verbatim."""
+        return self.tools.get(name) or next(
+            (t for t in self.tools.values() if t.name == name), None
+        )
+
     async def governed(self, tool: ManifestTool, resource: str, params: Any) -> ActionRecord:
         if len(self.actions) >= self.settings.max_tool_calls:
             self.stop_reason = f"max tool calls reached ({self.settings.max_tool_calls})"
@@ -144,8 +150,12 @@ class _Halt(Exception):
 
 
 def model_tool_name(name: str, taken: set[str]) -> str:
-    """OpenAI function names allow only [A-Za-z0-9_-]{1,64}; action ids contain dots."""
-    base = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:60]
+    """OpenAI function names allow only [A-Za-z0-9_-]{1,64}; action ids contain dots.
+
+    Not reversible by itself (``.`` and ``_`` both become ``_``): ``Run.tools`` keeps the
+    model name -> manifest entry map, and collisions get a numeric suffix.
+    """
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:59]
     candidate, n = base, 1
     while candidate in taken:
         n += 1
@@ -156,7 +166,8 @@ def model_tool_name(name: str, taken: set[str]) -> str:
 
 def tool_spec(model_name: str, tool: ManifestTool) -> dict[str, Any]:
     kind = "destructive" if tool.destructive else "mutating" if tool.mutating else "read-only"
-    selector = json.dumps(tool.resource_selector) if tool.resource_selector else "any"
+    sel = tool.resource_selector
+    selector = "any" if not sel or "*" in sel else ", ".join(sel)
     return {
         "type": "function",
         "function": {
@@ -167,7 +178,7 @@ def tool_spec(model_name: str, tool: ManifestTool) -> dict[str, Any]:
                 "properties": {
                     "resource": {
                         "type": "string",
-                        "description": f"Target object id. Allowed selector: {selector}",
+                        "description": f"Target object id. Allowed: {selector}",
                     },
                     "params": tool.input_schema or {"type": "object"},
                 },
@@ -289,7 +300,7 @@ def build_graph(run: Run, llm: Runnable[Any, Any]) -> Any:
         out: list[ToolMessage] = []
         for call in last.tool_calls:
             call_id = call["id"] or ""
-            tool = run.tools.get(call["name"])
+            tool = run.lookup(call["name"])
             args = call["args"] if isinstance(call["args"], dict) else {}
             resource = args.get("resource")
             params = args.get("params") or {}

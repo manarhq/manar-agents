@@ -93,6 +93,8 @@ def _apply_executed(record: ActionRecord, result: ToolResult) -> None:
     record.withheld = is_withheld(result.data)
     if result.outcome == "UNKNOWN":
         record.note = "needs reconciliation: Manar could not confirm the outcome; not retried"
+    elif result.outcome == "FAILURE" and isinstance(result.data.get("errorMessage"), str):
+        record.note = f"tool failed: {result.data['errorMessage']}"
 
 
 async def execute_action(
