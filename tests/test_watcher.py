@@ -4,9 +4,9 @@ from typing import Any
 
 import pytest
 
-from manar_agents.llm import build_llm
+from manar_agents.config import Settings
 from manar_agents.manar import ManarClient, ManarStop
-from manar_agents.watcher import Watcher, WatcherConfig, detect, sanitize
+from manar_agents.watcher import Watcher, WatcherConfig, detect, sanitize, watcher_llm
 from tests.fake_manar import BASE, TASK, FakeManar, Reply, chat, executed, manifest_entry
 
 NOW = datetime(2026, 10, 21, 10, 0, tzinfo=UTC)  # 14:00 in the UAE: usual hours
@@ -167,7 +167,7 @@ async def watcher_for(fake: FakeManar, cfg: WatcherConfig = CFG, *, llm: bool = 
     http = fake.client()
     w = Watcher(
         ManarClient(http, TASK),
-        build_llm(http, BASE, "qwen3.5:9b", TASK) if llm else None,
+        watcher_llm(http, Settings(mtls_endpoint=BASE), TASK, cfg) if llm else None,
         cfg,
         self_slug="watcher",
     )
@@ -196,7 +196,8 @@ async def test_quarantines_at_once_then_attaches_the_model_explanation():
     assert "d-agent-rogue-0" in first["evidence"]
     assert second["explanation"] == EXPLANATION
     assert record["explanation"] == EXPLANATION
-    # The model saw counts and action names, never a target reference.
+    # The model saw counts and action names, never a target reference; thinking off.
+    assert fake.llm_bodies()[0]["reasoning_effort"] == "none"
     prompt = json.dumps(fake.llm_bodies()[0])
     assert "disable-user" in prompt
     assert '"r0"' not in prompt

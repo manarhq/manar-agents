@@ -181,7 +181,9 @@ Loop (`src/manar_agents/watcher.py`), every `MANAR_WATCHER_POLL_S` (3) seconds:
 4. Then one model call through Manar's LLM proxy turns the same facts (counts, action names,
    detector summaries; no targets, no payloads) into a two-sentence English and Arabic
    explanation, attached with a second quarantine call (Manar accepts it once). If the model is
-   down, the quarantine stands without it.
+   down, the quarantine stands without it. The call sends `reasoning_effort`
+   (`MANAR_WATCHER_REASONING_EFFORT`, default `none`): a thinking model such as qwen3.5 otherwise
+   reasons for minutes on this prompt. Needs the manar-api proxy that forwards the field.
 5. `MANAR_WATCHER_MODEL_REVIEW=1` (off by default) also lets the model *suggest* quarantines
    on patterns the detectors miss. Suggestions are checked against the watched agents and can
    only ever become a quarantine.

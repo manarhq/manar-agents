@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+import httpx2
 import openai
 from cryptography import x509
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -77,6 +78,9 @@ class WatcherConfig:
     max_quarantines_per_min: int = 3  # the watcher's own rate limit
     watch_slugs: frozenset[str] = frozenset()  # empty: every agent except the watcher
     model_review: bool = False
+    # Sent to Manar's LLM proxy; "none" keeps a thinking model (qwen3.5) from running for
+    # minutes. Empty: not sent.
+    reasoning_effort: str = "none"
 
     @classmethod
     def from_env(cls) -> WatcherConfig:
@@ -97,6 +101,7 @@ class WatcherConfig:
             ),
             watch_slugs=frozenset(s.strip() for s in slugs.split(",") if s.strip()),
             model_review=os.environ.get("MANAR_WATCHER_MODEL_REVIEW") == "1",
+            reasoning_effort=os.environ.get("MANAR_WATCHER_REASONING_EFFORT", d.reasoning_effort),
         )
 
 
@@ -419,6 +424,13 @@ class Watcher:
         return out
 
 
+def watcher_llm(
+    http: httpx2.AsyncClient, settings: Settings, task_id: str, cfg: WatcherConfig
+) -> Runnable[Any, Any]:
+    llm = build_llm(http, settings.mtls_endpoint, settings.llm_model, task_id)
+    return llm.bind(reasoning_effort=cfg.reasoning_effort) if cfg.reasoning_effort else llm
+
+
 def own_slug(identity: Identity) -> str | None:
     """The agent slug from our certificate's SAN ``agent://<tenant>/<agent>``."""
     cert = x509.load_pem_x509_certificate(identity.cert_path.read_bytes())
@@ -437,7 +449,7 @@ async def run_watcher(
 ) -> int:
     http = mtls_client(settings)
     client = ManarClient(http, task_id)
-    llm = build_llm(http, settings.mtls_endpoint, settings.llm_model, task_id)
+    llm = watcher_llm(http, settings, task_id, cfg)
     watcher = Watcher(client, llm, cfg, self_slug=own_slug(Identity(settings.identity_dir)))
     async with http:
         try:
