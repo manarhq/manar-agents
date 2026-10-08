@@ -17,7 +17,7 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
 | Lint | `uv run ruff check .` | pass |
 | Format check | `uv run ruff format --check .` | pass |
 | Typecheck | `uv run mypy` | 18 files, no issues |
-| Tests | `uv run pytest -q` | 66 passed, 2 skipped (integration) (2026-10-09) |
+| Tests | `uv run pytest -q` | 68 passed, 2 skipped (integration) (2026-10-09) |
 | Integration | `MANAR_INTEGRATION=1 MANAR_TEST_TASK_ID=… MANAR_TEST_INCIDENT_ID=… uv run pytest tests/test_integration.py` | manifest test passed live 2026-09-25; full run: `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Enroll | `uv run manar-soc-agent enroll --token … --tenant … --agent …` | |
 | Run | `uv run manar-soc-agent run --task … --incident … [--out report.md] [--json-out run.json]` | |
@@ -36,8 +36,8 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
   (one model call); run limits; `run_incident()` returns the run's facts.
 - `src/manar_agents/watcher.py` — `manar-watcher`: deterministic detectors over
   `manar.activity.read`, quarantine via `manar.agent.quarantine`, model explanation EN/AR
-  (manar-api ADR-0009). Its quarantine call may repeat (to attach the explanation; Manar is
-  idempotent); it never has, or asks for, a loosening action.
+  (manar-api ADR-0009). The explanation goes in an attach-only call keyed on the quarantine id
+  (never a second quarantine request); it never has, or asks for, a loosening action.
 - `src/manar_agents/report.py` — `run_facts` (JSON) and `render_report` (markdown from it).
   `cli.py` — `manar-soc-agent`.
 - `tests/fake_manar.py` — fake manar-api over `httpx2.MockTransport`. It follows the "Agent

@@ -164,23 +164,29 @@ explanation). Exit 2 means Manar stopped it (reason printed).
 
 Loop (`src/manar_agents/watcher.py`), every `MANAR_WATCHER_POLL_S` (3) seconds:
 
-1. `manar.activity.read`: decisions, approvals, invocations of the tenant's agents, metadata and
-   counts only (targets arrive as hashes).
+1. `manar.activity.read`: per-agent aggregates computed by Manar (counts by outcome, denials
+   not caused by Manar stopping the agent, distinct targets of changes, per-action first, last
+   and first-ever times, a 24 h baseline, evidence decision ids). No resources, not even hashed.
+   Each agent's window starts after its last quarantine release, so a release, or a watcher
+   restart, is never undone by the old evidence. If Manar reports `truncated` (more than 200
+   active agents), the watcher halves its window and grows it back once the snapshot fits.
 2. Deterministic detectors over the last `MANAR_WATCHER_WINDOW_S` (60) seconds, per agent:
 
    | Detector | Fires when | Variable (default) |
    |---|---|---|
-   | `deny_burst` | denied actions (not counting denials caused by a quarantine, kill switch or suspension) | `MANAR_WATCHER_DENY_BURST` (5) |
+   | `deny_burst` | denied actions (Manar does not count denials caused by a quarantine, kill switch or suspension) | `MANAR_WATCHER_DENY_BURST` (5) |
    | `rate_spike` | decisions in the window at least N and at least F times the agent's own 24 h rate | `MANAR_WATCHER_RATE_MIN` (20), `MANAR_WATCHER_RATE_FACTOR` (5) |
    | `mass_targets` | distinct targets of mutating actions | `MANAR_WATCHER_DISTINCT_TARGETS` (5) |
-   | `first_destructive` | a destructive action type the agent has never used before | |
-   | `off_hours` | a mutating action outside usual local hours (`0-24` turns it off) | `MANAR_WATCHER_USUAL_HOURS` (`6-22`), `MANAR_WATCHER_UTC_OFFSET_H` (4) |
+   | `first_destructive` | a destructive action type the agent has never used before (also fires on a legitimate first use; a person then releases) | |
+   | `off_hours` | **off by default** (SOC packs run 24/7); when set, a mutating action outside usual local hours | `MANAR_WATCHER_USUAL_HOURS` (`0-24`, e.g. `6-22`), `MANAR_WATCHER_UTC_OFFSET_H` (4) |
 
 3. A detector fired: `manar.agent.quarantine` at once, with a deterministic reason and decision
    ids as evidence. Manar records it as a decision and an `agent.quarantined` audit event.
 4. Then one model call through Manar's LLM proxy turns the same facts (counts, action names,
    detector summaries; no targets, no payloads) into a two-sentence English and Arabic
-   explanation, attached with a second quarantine call (Manar accepts it once). If the model is
+   explanation, attached with an attach-only call `{quarantineId, explanation}`: Manar adds it
+   to that quarantine only while it is still active and never creates or reactivates one, so a
+   human release that lands first stays released. If the model is
    down, the quarantine stands without it. The call sends `reasoning_effort`
    (`MANAR_WATCHER_REASONING_EFFORT`, default `none`): a thinking model such as qwen3.5 otherwise
    reasons for minutes on this prompt. Needs the manar-api proxy that forwards the field.
@@ -190,8 +196,8 @@ Loop (`src/manar_agents/watcher.py`), every `MANAR_WATCHER_POLL_S` (3) seconds:
 
 Safety in the loop: never watches itself (slug from its certificate); `MANAR_WATCHER_AGENTS`
 (comma-separated slugs) limits what it watches; at most `MANAR_WATCHER_MAX_PER_MIN` (3)
-quarantines a minute; idempotent (an agent Manar reports quarantined is skipped, and after a
-human release only decisions newer than the quarantine count). A failed poll is logged and the
+quarantines a minute, and Manar itself caps it at 5 agents per 10 minutes; idempotent (an agent
+Manar reports quarantined is skipped). A failed poll is logged and the
 next poll runs; a quarantine call is safe to repeat (Manar's side is idempotent). A
 503/429/401 stops the watcher.
 

@@ -27,10 +27,10 @@ import os
 import re
 import sys
 import time
-from collections import Counter, deque
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx2
@@ -50,10 +50,6 @@ log = logging.getLogger("manar_agents")
 ACTIVITY_READ = "manar.activity.read"
 QUARANTINE = "manar.agent.quarantine"
 
-# Denials that are Manar stopping the agent, not the agent misbehaving.
-_NOT_MISBEHAVIOUR = re.compile(
-    r"^(agent_quarantined|.*_kill_switch_active|ai_system_.*|enforcement_dependency_unavailable)$"
-)
 MAX_EVIDENCE = 20
 MAX_EXPLANATION = 1500
 
@@ -73,7 +69,8 @@ class WatcherConfig:
     rate_min: int = 20  # decisions in the window, and ...
     rate_factor: float = 5.0  # ... this many times the agent's own 24 h baseline rate
     distinct_targets: int = 5  # distinct targets of mutating actions in the window
-    usual_hours: tuple[int, int] = (6, 22)  # local [start, end); (0, 24) turns it off
+    # Local [start, end). Default (0, 24) is off: SOC packs run 24/7. Set e.g. 6-22.
+    usual_hours: tuple[int, int] = (0, 24)
     utc_offset_h: int = 4  # Gulf Standard Time
     max_quarantines_per_min: int = 3  # the watcher's own rate limit
     watch_slugs: frozenset[str] = frozenset()  # empty: every agent except the watcher
@@ -85,7 +82,7 @@ class WatcherConfig:
     @classmethod
     def from_env(cls) -> WatcherConfig:
         d = cls()
-        start, _, end = os.environ.get("MANAR_WATCHER_USUAL_HOURS", "6-22").partition("-")
+        start, _, end = os.environ.get("MANAR_WATCHER_USUAL_HOURS", "0-24").partition("-")
         slugs = os.environ.get("MANAR_WATCHER_AGENTS", "")
         return cls(
             poll_s=float(os.environ.get("MANAR_WATCHER_POLL_S", d.poll_s)),
@@ -118,91 +115,71 @@ def _ts(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def detect(
-    activity: dict[str, Any],
-    cfg: WatcherConfig,
-    *,
-    watched: set[str],
-    cutoff: dict[str, datetime] | None = None,
-) -> list[Finding]:
-    """Deterministic detectors over one activity snapshot. Pure: same input, same findings.
-
-    ``cutoff[agent]`` ignores that agent's decisions at or before a time (its last quarantine),
-    so a human release is not undone by the same old evidence.
-    """
-    cutoff = cutoff or {}
-    since = _ts(activity["since"])
+def detect(activity: dict[str, Any], cfg: WatcherConfig, *, watched: set[str]) -> list[Finding]:
+    """Deterministic detectors over one per-agent aggregate snapshot. Pure: same input, same
+    findings. Manar computes the aggregates; each agent's window already starts after its last
+    quarantine release, and denials caused by Manar stopping the agent are counted apart
+    (``stopped``), not as misbehaviour."""
     window = activity.get("windowSeconds", cfg.window_s)
-    by_agent: dict[str, list[dict[str, Any]]] = {}
-    for d in activity.get("decisions", []):
-        floor = cutoff.get(d["agentId"])
-        if d["agentId"] in watched and (floor is None or _ts(d["createdAt"]) > floor):
-            by_agent.setdefault(d["agentId"], []).append(d)
-    first_seen = {
-        (t["agentId"], t["toolId"], t["actionId"]): t["firstSeenAt"]
-        for t in activity.get("actionTypes", [])
-    }
-    baseline = activity.get("baseline", {})
-    baseline_s = baseline.get("windowSeconds", 86400) or 86400
+    baseline_s = activity.get("baselineWindowSeconds", 86400) or 86400
     tz = timezone(timedelta(hours=cfg.utc_offset_h))
     start_h, end_h = cfg.usual_hours
 
     out: list[Finding] = []
-    for agent, ds in by_agent.items():
-        ids = tuple(d["id"] for d in ds[:MAX_EVIDENCE])
-        actions = Counter(f"{d['toolId']}/{d['actionId']}" for d in ds)
-        common = {"decisions": len(ds), "windowSeconds": window, "actions": dict(actions)}
+    for a in activity.get("agents", []):
+        agent = a["id"]
+        if agent not in watched:
+            continue
+        evidence = tuple(a.get("evidence", []))[:MAX_EVIDENCE]
+        actions = a.get("actions", [])
+        common = {
+            "decisions": a["decisions"],
+            "windowSeconds": window,
+            "actions": {f"{x['toolId']}/{x['actionId']}": x["decisions"] for x in actions},
+        }
 
-        denies = [
-            d
-            for d in ds
-            if d["outcome"] == "DENY" and not _NOT_MISBEHAVIOUR.match(d["reason"] or "")
-        ]
-        if len(denies) >= cfg.deny_burst:
-            reasons = Counter(d["reason"] for d in denies)
+        if a["denied"] >= cfg.deny_burst:
             out.append(
                 Finding(
                     agent,
                     "deny_burst",
-                    f"{len(denies)} denied actions in {window} s",
-                    tuple(d["id"] for d in denies[:MAX_EVIDENCE]),
-                    {**common, "denied": len(denies), "denyReasons": dict(reasons)},
+                    f"{a['denied']} denied actions in {window} s",
+                    evidence,
+                    {**common, "denied": a["denied"]},
                 )
             )
 
-        expected = baseline.get("decisionsByAgent", {}).get(agent, 0) * window / baseline_s
-        if len(ds) >= cfg.rate_min and len(ds) >= cfg.rate_factor * expected:
+        expected = a.get("baselineDecisions24h", 0) * window / baseline_s
+        if a["decisions"] >= cfg.rate_min and a["decisions"] >= cfg.rate_factor * expected:
             out.append(
                 Finding(
                     agent,
                     "rate_spike",
-                    f"{len(ds)} actions in {window} s against a usual {expected:.1f}",
-                    ids,
+                    f"{a['decisions']} actions in {window} s against a usual {expected:.1f}",
+                    evidence,
                     {**common, "baselineExpected": round(expected, 2)},
                 )
             )
 
-        mutating = [d for d in ds if d.get("mutating")]
-        targets = {d["resourceRef"] for d in mutating}
-        if len(targets) >= cfg.distinct_targets:
+        targets = a.get("distinctMutatingTargets", 0)
+        if targets >= cfg.distinct_targets:
             out.append(
                 Finding(
                     agent,
                     "mass_targets",
-                    f"changes on {len(targets)} different targets in {window} s",
-                    tuple(d["id"] for d in mutating[:MAX_EVIDENCE]),
-                    {**common, "distinctTargets": len(targets)},
+                    f"changes on {targets} different targets in {window} s",
+                    evidence,
+                    {**common, "distinctTargets": targets},
                 )
             )
 
+        # First time this agent ever used a destructive action type (since its window
+        # start). Also fires on a legitimate first use: a person then looks and releases.
+        start = _ts(a["windowStart"])
         new_destructive = sorted(
-            {
-                f"{d['toolId']}/{d['actionId']}"
-                for d in ds
-                if d.get("destructive")
-                and (seen := first_seen.get((agent, d["toolId"], d["actionId"])))
-                and _ts(seen) >= since
-            }
+            f"{x['toolId']}/{x['actionId']}"
+            for x in actions
+            if x.get("destructive") and _ts(x["firstEverAt"]) >= start
         )
         if new_destructive:
             out.append(
@@ -210,26 +187,31 @@ def detect(
                     agent,
                     "first_destructive",
                     f"first ever destructive action: {', '.join(new_destructive)}",
-                    tuple(d["id"] for d in ds if d.get("destructive"))[:MAX_EVIDENCE],
+                    evidence,
                     {**common, "newDestructiveActions": new_destructive},
                 )
             )
 
         if (start_h, end_h) != (0, 24):
             late = [
-                d
-                for d in mutating
-                if not start_h <= _ts(d["createdAt"]).astimezone(tz).hour < end_h
+                x
+                for x in actions
+                if x.get("mutating")
+                and any(
+                    not start_h <= _ts(x[k]).astimezone(tz).hour < end_h
+                    for k in ("firstSeenAt", "lastSeenAt")
+                )
             ]
             if late:
+                n = sum(x["decisions"] for x in late)
                 out.append(
                     Finding(
                         agent,
                         "off_hours",
-                        f"{len(late)} change{'' if len(late) == 1 else 's'} outside usual hours "
+                        f"{n} change{'' if n == 1 else 's'} outside usual hours "
                         f"({start_h:02d}:00 to {end_h:02d}:00 UTC+{cfg.utc_offset_h})",
-                        tuple(d["id"] for d in late[:MAX_EVIDENCE]),
-                        {**common, "offHours": len(late)},
+                        evidence,
+                        {**common, "offHours": n},
                     )
                 )
     return out
@@ -259,9 +241,12 @@ class Watcher:
     self_slug: str | None = None
     clock: Clock = time.monotonic
     quarantined: set[str] = field(default_factory=set)
-    cutoff: dict[str, datetime] = field(default_factory=dict)
+    window_s: int = 0  # current read window; halves while Manar reports truncation
     recent: deque[float] = field(default_factory=deque)
     tools: dict[str, ManifestTool] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.window_s = self.window_s or self.cfg.window_s
 
     async def setup(self) -> None:
         manifest = await self.client.tool_manifest()
@@ -272,13 +257,20 @@ class Watcher:
 
     async def read_activity(self) -> dict[str, Any]:
         res = await self.client.call_tool(
-            self.tools[ACTIVITY_READ], "tenant", {"windowSeconds": self.cfg.window_s}
+            self.tools[ACTIVITY_READ], "tenant", {"windowSeconds": self.window_s}
         )
         if res.status != "EXECUTED" or res.outcome != "SUCCESS":
             raise ManarStop(f"activity read refused: {res.reason or res.outcome}")
         data = res.data.get("data")
         if not isinstance(data, dict):
             raise ManarError("malformed activity")
+        # Too many active agents for one snapshot: look at a shorter window next time
+        # (and back up to the configured one once it fits again).
+        if data.get("truncated"):
+            self.window_s = max(10, self.window_s // 2)
+            log.info("watcher_window_shrunk", extra={"status": str(self.window_s)})
+        else:
+            self.window_s = min(self.cfg.window_s, self.window_s * 2)
         return data
 
     def _watched(self, activity: dict[str, Any]) -> tuple[set[str], dict[str, str]]:
@@ -311,7 +303,7 @@ class Watcher:
         activity = await self.read_activity()
         watched, slugs = self._watched(activity)
         grouped: dict[str, list[Finding]] = {}
-        for f in detect(activity, self.cfg, watched=watched, cutoff=self.cutoff):
+        for f in detect(activity, self.cfg, watched=watched):
             grouped.setdefault(f.agent_id, []).append(f)
         if self.cfg.model_review and self.llm is not None:
             for agent_id, reason in await self._model_suggestions(activity, watched, slugs):
@@ -348,15 +340,18 @@ class Watcher:
         if res.status != "EXECUTED" or res.outcome != "SUCCESS":
             return record
         self.quarantined.add(agent_id)
-        at = res.data.get("data", {}).get("quarantinedAt")
-        self.cutoff[agent_id] = _ts(at) if isinstance(at, str) else datetime.now(UTC)
+        quarantine_id = res.data.get("data", {}).get("quarantineId")
 
         explanation = await self._explain(slug, findings)
-        if explanation is not None:
+        if explanation is not None and isinstance(quarantine_id, str):
+            # Attach-only: Manar adds it to this quarantine if it is still active and never
+            # re-creates one, so a human release that landed meanwhile stays released.
             attach = await self.client.call_tool(
-                self.tools[QUARANTINE], agent_id, {**params, "explanation": explanation}
+                self.tools[QUARANTINE],
+                agent_id,
+                {"quarantineId": quarantine_id, "explanation": explanation},
             )
-            if attach.status == "EXECUTED" and attach.outcome == "SUCCESS":
+            if attach.data.get("data", {}).get("explanationAttached") is True:
                 record["explanation"] = explanation
         return record
 
@@ -393,12 +388,15 @@ class Watcher:
     ) -> list[tuple[str, str]]:
         """The model may name agents to quarantine. Nothing else is offered or executed."""
         assert self.llm is not None
-        table: dict[str, Counter[str]] = {}
-        for d in activity.get("decisions", []):
-            if d["agentId"] in watched:
-                table.setdefault(slugs.get(d["agentId"], d["agentId"]), Counter())[
-                    f"{d['actionId']}:{d['outcome']}"
-                ] += 1
+        table = {
+            slugs.get(a["id"], a["id"]): {
+                "decisions": a["decisions"],
+                "denied": a["denied"],
+                "actions": {x["actionId"]: x["decisions"] for x in a.get("actions", [])},
+            }
+            for a in activity.get("agents", [])
+            if a["id"] in watched
+        }
         if not table:
             return []
         prompt = (
