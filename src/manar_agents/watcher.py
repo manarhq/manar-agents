@@ -226,7 +226,7 @@ def detect(
                     Finding(
                         agent,
                         "off_hours",
-                        f"{len(late)} changes outside usual hours "
+                        f"{len(late)} change{'' if len(late) == 1 else 's'} outside usual hours "
                         f"({start_h:02d}:00 to {end_h:02d}:00 UTC+{cfg.utc_offset_h})",
                         tuple(d["id"] for d in late[:MAX_EVIDENCE]),
                         {**common, "offHours": len(late)},
