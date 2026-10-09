@@ -5,8 +5,19 @@ stages:
   - build
   - security
 
+# One pipeline per change on the shared runner: a branch with an open merge request runs only
+# the merge request pipeline. main, tags and branches without an MR run as before.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - when: always
+
 default:
   tags: [manar]
+  # A newer pipeline on the same ref cancels this one.
+  interruptible: true
   image: ghcr.io/astral-sh/uv:0.11-python3.13-trixie-slim
 
 variables:
@@ -15,12 +26,15 @@ variables:
 
 .uv:
   stage: check
+  # Jobs only read the uv cache; lint is the one job that writes it back.
   cache:
-    - key:
+    - &uv-cache
+      key:
         files:
           - uv.lock
       paths:
         - $UV_CACHE_DIR
+      policy: pull
   before_script:
     - uv sync --locked --all-groups
   after_script:
@@ -28,6 +42,9 @@ variables:
 
 lint:
   extends: .uv
+  cache:
+    - <<: *uv-cache
+      policy: pull-push
   script:
     - uv run ruff check .
     - uv run ruff format --check .
