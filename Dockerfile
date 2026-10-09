@@ -11,6 +11,11 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 
 FROM python:3.13-slim
+# The base image's pip is never used at runtime (uv built the venv, which has no pip), and its
+# vendored msgpack, setuptools and urllib3 lag upstream and fail trivy-image. Same as manar-ai.
+RUN rm -rf /usr/local/lib/python3.13/site-packages/pip \
+           /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
+           /usr/local/bin/pip /usr/local/bin/pip3*
 # No secrets are baked in. The identity (key + certificate) lives on a mounted volume,
 # written by `manar-soc-agent enroll` inside the container, so the key never leaves it.
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin agent \
