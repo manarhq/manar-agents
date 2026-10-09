@@ -201,6 +201,39 @@ Manar reports quarantined is skipped). A failed poll is logged and the
 next poll runs; a quarantine call is safe to repeat (Manar's side is idempotent). A
 503/429/401 stops the watcher.
 
+## Packs (`manar-pack`)
+
+A pack (workspace ADR-010) is a tool manifest, a default policy, a prompt and sample requests,
+run on one generic runtime (`src/manar_agents/pack.py`). Packs are TOML files in
+`src/manar_agents/packs/`:
+
+| Pack | Actions (Microsoft Graph, `microsoft-graph*` tool) | Samples |
+|---|---|---|
+| `it-helpdesk` (IT helpdesk / مكتب الدعم الفني) | reads: `entra.user.get`, `entra.group.members.list`; approval: `entra.user.password.reset`, `entra.user.mfa.reset`, `entra.user.unlock`, `entra.group.member.add/remove` | "Reset Bob's password and require MFA re-registration.", "Add Alice to the helpdesk group." |
+| `hr-joiner-leaver` (HR joiner and leaver / انضمام الموظفين ومغادرتهم) | reads as above; approval: `entra.user.create` (risk floor 70), `entra.user.enable`, `entra.user.password.reset`, `entra.group.member.add/remove`, `entra.user.offboard` (risk floor 80) | "Onboard Carol into the helpdesk group.", "Offboard Bob today." |
+
+A pack names no users or groups. A **resources file** per workspace does (not committed; see
+`resources.example.json`): the tool name, users (name to UPN), groups (name to object id), new
+users not created yet, and an optional `require_prefix` every UPN must match.
+`manar-pack plan <pack> --resources f.json` prints the policy and the task grants a person
+installs through Manar's human API. The policy has an exact rule per allowed resource and a
+`DENY` for the same action on anything else, so the scope is enforced by Manar, not by the
+prompt. Packs installed together must share one resources file (policies combine
+most-restrictive, so their catch-all denies must agree).
+
+```bash
+uv run manar-pack list
+uv run manar-pack plan it-helpdesk --resources resources.json
+uv run manar-pack run it-helpdesk "Add Alice to the helpdesk group." --task <id> --resources resources.json
+uv run manar-pack act entra.user.get manar.demo.alice@example.com --task <id>   # one action, no model
+```
+
+The runtime: propose (one model call, the pack's tools only) then act (each proposal goes to
+Manar, which decides) and back, at most 4 rounds. Tool results go back to the model wrapped as
+untrusted data. A change is never requested twice, nothing is retried, and the report is the
+facts from Manar's responses plus each call's rationale. A temporary password never reaches the
+agent: Manar keeps it for the approving person (manar-api ADR-0011).
+
 ## Development
 
 ```bash
