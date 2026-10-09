@@ -60,7 +60,8 @@ from .report import run_facts
 log = logging.getLogger("manar_agents")
 
 MAX_ROUNDS = 4
-# OpenFGA writes at most 100 tuples per task (actions x resource selectors).
+# OpenFGA writes at most 100 tuples per task. manar-api writes 1 + A + S + 3*A*S for A actions
+# and S resource selectors (TaskGrantSyncService), so a task holds about 30 action x resource pairs.
 MAX_GRANT_TUPLES = 100
 GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 UPN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9.-]{0,189}$")
@@ -137,6 +138,20 @@ class Resources(BaseModel):
             }[kind]
         return list(dict.fromkeys(out))
 
+    def subset(self, names: list[str]) -> Resources:
+        """The same scope narrowed to the named users and groups, for one request's task."""
+        unknown = set(names) - {*self.users, *self.new_users, *self.groups}
+        if unknown:
+            raise ValueError(f"not in the resources file: {', '.join(sorted(unknown))}")
+        keep = set(names)
+        return self.model_copy(
+            update={
+                "users": {n: u for n, u in self.users.items() if n in keep},
+                "new_users": {n: u for n, u in self.new_users.items() if n in keep},
+                "groups": {n: g for n, g in self.groups.items() if n in keep},
+            }
+        )
+
     def directory(self) -> str:
         lines = [f"- {n}: {u}" for n, u in self.users.items()]
         lines += [f"- {n} (new user, not created yet): {u}" for n, u in self.new_users.items()]
@@ -185,11 +200,13 @@ def policy_content(pack: Pack, res: Resources) -> dict[str, Any]:
 
 
 def task_grants(pack: Pack, res: Resources) -> dict[str, Any]:
+    """The task's exact grants. Never widened to "*": too many is an error (narrow with --only)."""
     selectors = res.targets([t for a in pack.actions for t in a.targets])
-    if len(pack.actions) * len(selectors) > MAX_GRANT_TUPLES:
+    n_actions, n_res = len(pack.actions), len(selectors)
+    if 1 + n_actions + n_res + 3 * n_actions * n_res > MAX_GRANT_TUPLES:
         raise ValueError(
-            f"{len(pack.actions)} actions x {len(selectors)} resources exceeds the"
-            f" {MAX_GRANT_TUPLES} grants a task can hold; split the resources"
+            f"{n_actions} actions x {n_res} resources exceeds what one task can hold"
+            f" ({MAX_GRANT_TUPLES} OpenFGA tuples); narrow the task with --only"
         )
     return {
         "allowedToolActions": [{"toolId": res.tool, "actionId": a.id} for a in pack.actions],
@@ -347,8 +364,10 @@ async def act_once(
     return facts | {"title": f"{action_id} on {resource}"}
 
 
-def plan(pack: Pack, res: Resources) -> dict[str, Any]:
-    """What a person sends to Manar's human API to install the pack in a workspace."""
+def plan(pack: Pack, res: Resources, only: list[str] | None = None) -> dict[str, Any]:
+    """What a person sends to Manar's human API: the pack's policy over the whole resources file,
+    and a task for one request narrowed to ``only`` (names from the file)."""
+    task_res = res.subset(only) if only else res
     return {
         "pack": pack.id,
         "policy": {
@@ -356,7 +375,10 @@ def plan(pack: Pack, res: Resources) -> dict[str, Any]:
             "description": pack.description.en,
             "content": policy_content(pack, res),
         },
-        "task": {"name": f"Pack: {pack.name.en}", **task_grants(pack, res)},
+        "task": {
+            "name": f"Pack: {pack.name.en}" + (f" ({', '.join(only)})" if only else ""),
+            **task_grants(pack, task_res),
+        },
     }
 
 
@@ -379,6 +401,9 @@ def main(argv: list[str] | None = None) -> int:
     p_plan = sub.add_parser("plan", help="print the policy and task a person installs")
     p_plan.add_argument("pack")
     p_plan.add_argument("--resources", type=Path, required=True)
+    p_plan.add_argument(
+        "--only", action="append", help="narrow the task to these users/groups (repeatable)"
+    )
     p_run = sub.add_parser("run", help="run one request through a pack")
     p_run.add_argument("pack")
     p_run.add_argument("request")
@@ -400,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "plan":
         res = Resources.model_validate_json(args.resources.read_text())
-        print(dumps(plan(load_pack(args.pack), res)))
+        print(dumps(plan(load_pack(args.pack), res, args.only)))
         return 0
 
     settings = Settings.from_env()

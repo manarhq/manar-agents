@@ -131,32 +131,34 @@ def test_resources_refuse_anything_outside_the_demo_scope():
         Resources(tool=TOOL, users={"x": "../users"}, groups={})
 
 
-def test_task_grants_cross_join_stays_under_the_tuple_limit():
-    grants = task_grants(load_pack("hr-joiner-leaver"), RES)
-    assert {g["pattern"] for g in grants["allowedResourceSelectors"]} == {
-        ALICE,
-        BOB,
+def test_a_task_is_narrowed_per_request_and_never_widened():
+    pack = load_pack("hr-joiner-leaver")
+    narrow = task_grants(pack, RES.subset(["Carol", "helpdesk"]))
+    assert {g["pattern"] for g in narrow["allowedResourceSelectors"]} == {
         CAROL,
         GROUP,
-        f"{GROUP}:{ALICE}",
-        f"{GROUP}:{BOB}",
         f"{GROUP}:{CAROL}",
     }
-    many = Resources(
-        tool=TOOL,
-        users={f"u{i}": f"manar.demo.u{i}@demo.example" for i in range(10)},
-        groups={"g": GROUP},
-    )
-    with pytest.raises(ValueError, match="exceeds"):
-        task_grants(load_pack("hr-joiner-leaver"), many)
+    assert {a["actionId"] for a in narrow["allowedToolActions"]} == {a.id for a in pack.actions}
+    # the whole scope (8 actions x 7 resources) does not fit one task: an error, not "*"
+    with pytest.raises(ValueError, match="narrow the task with --only"):
+        task_grants(pack, RES)
+    with pytest.raises(ValueError, match="not in the resources file: Mallory"):
+        RES.subset(["Mallory"])
+    # the policy still covers the whole scope
+    out = plan(pack, RES, ["Carol", "helpdesk"])
+    patterns = {r["resourcePattern"] for r in out["policy"]["content"]["rules"]}
+    assert {ALICE, BOB, CAROL} <= patterns
+    assert out["task"]["name"] == "Pack: HR joiner and leaver (Carol, helpdesk)"
 
 
 def test_plan_cli_prints_policy_and_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     f = tmp_path / "res.json"
     f.write_text(RES.model_dump_json())
-    assert main(["plan", "it-helpdesk", "--resources", str(f)]) == 0
+    argv = ["plan", "it-helpdesk", "--resources", str(f), "--only", "Bob"]
+    assert main(argv) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out == plan(load_pack("it-helpdesk"), RES)
+    assert out == plan(load_pack("it-helpdesk"), RES, ["Bob"])
     assert out["policy"]["name"] == "Pack: IT helpdesk"
 
 

@@ -215,15 +215,18 @@ run on one generic runtime (`src/manar_agents/pack.py`). Packs are TOML files in
 A pack names no users or groups. A **resources file** per workspace does (not committed; see
 `resources.example.json`): the tool name, users (name to UPN), groups (name to object id), new
 users not created yet, and an optional `require_prefix` every UPN must match.
-`manar-pack plan <pack> --resources f.json` prints the policy and the task grants a person
-installs through Manar's human API. The policy has an exact rule per allowed resource and a
-`DENY` for the same action on anything else, so the scope is enforced by Manar, not by the
-prompt. Packs installed together must share one resources file (policies combine
+`manar-pack plan <pack> --resources f.json --only Bob [--only helpdesk]` prints the policy and
+one request's task that a person installs through Manar's human API. The policy covers the whole
+file: an exact rule per allowed resource and a `DENY` for the same action on anything else, so
+the scope is enforced by Manar, not by the prompt. The task is narrowed to the names given with
+`--only` (least privilege per request). It is never widened to `*`: manar-api writes
+1 + A + S + 3·A·S OpenFGA tuples for A actions and S resources and OpenFGA takes 100 per task,
+so a task that would not fit is an error. Packs installed together must share one resources file (policies combine
 most-restrictive, so their catch-all denies must agree).
 
 ```bash
 uv run manar-pack list
-uv run manar-pack plan it-helpdesk --resources resources.json
+uv run manar-pack plan it-helpdesk --resources resources.json --only Bob
 uv run manar-pack run it-helpdesk "Add Alice to the helpdesk group." --task <id> --resources resources.json
 uv run manar-pack act entra.user.get manar.demo.alice@example.com --task <id>   # one action, no model
 ```
