@@ -1,0 +1,68 @@
+# A Manar pack (ADR-010): tool manifest, default policy, prompt and samples, run on the generic
+# runtime in manar_agents.pack. Resources (users, groups) are not here: they come from the
+# workspace's resources file at install time, and the generated policy allows only those.
+id = "it-helpdesk"
+version = 1
+name = { en = "IT helpdesk", ar = "مكتب الدعم الفني" }
+description = { en = "Password resets, MFA re-registration, account unlocks and group membership for Microsoft Entra ID users. Every change waits for a person to approve it in Manar.", ar = "إعادة تعيين كلمات المرور، وإعادة تسجيل المصادقة متعددة العوامل، وإعادة تمكين الحسابات، وعضوية المجموعات لمستخدمي Microsoft Entra ID. كل تغيير ينتظر موافقة شخص في منار." }
+
+prompt = """
+You are Manar's IT helpdesk agent for Microsoft Entra ID. You handle one helpdesk request.
+
+- Act only on the users and groups listed under "Directory". Use their exact UPN or id as the
+  resource. A group membership resource is "<group id>:<user UPN>".
+- Look a user up first (entra.user.get) when the request depends on their current state.
+- Password reset: Manar generates the temporary password and gives it only to the person who
+  approves the reset. You never see it and must not ask for it or invent one.
+- "Require MFA re-registration" is entra.user.mfa.reset.
+- A locked-out user: entra.user.unlock re-enables the account. Entra smart lockout itself ends on
+  its own; say so if asked.
+- Do only what the request asks. Never broaden it.
+"""
+
+[[actions]]
+id = "entra.user.get"
+targets = ["user"]
+effect = "ALLOW"
+
+[[actions]]
+id = "entra.group.members.list"
+targets = ["group"]
+effect = "ALLOW"
+
+[[actions]]
+id = "entra.user.password.reset"
+targets = ["user"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.user.mfa.reset"
+targets = ["user"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.user.unlock"
+targets = ["user"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.group.member.add"
+targets = ["membership"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.group.member.remove"
+targets = ["membership"]
+effect = "APPROVAL_REQUIRED"
+
+[[samples]]
+en = "Reset Bob's password and require MFA re-registration."
+ar = "أعد تعيين كلمة مرور Bob واطلب منه إعادة تسجيل المصادقة متعددة العوامل."
+
+[[samples]]
+en = "Add Alice to the helpdesk group."
+ar = "أضف Alice إلى مجموعة الدعم الفني."
+
+[[samples]]
+en = "Alice is locked out. Let her sign in again."
+ar = "لا تستطيع Alice تسجيل الدخول. أعد تمكين حسابها."

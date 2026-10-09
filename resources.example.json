@@ -1,0 +1,11 @@
+{
+  "tool": "microsoft-graph-live",
+  "users": {
+    "Alice": "manar.demo.alice@example.onmicrosoft.com",
+    "Bob": "manar.demo.bob@example.onmicrosoft.com",
+    "Carol": "manar.demo.carol@example.onmicrosoft.com"
+  },
+  "groups": { "helpdesk": "00000000-0000-4000-8000-000000000000" },
+  "new_users": {},
+  "require_prefix": "manar.demo."
+}

@@ -1,0 +1,70 @@
+# A Manar pack (ADR-010). See it-helpdesk.toml for the format.
+id = "hr-joiner-leaver"
+version = 1
+name = { en = "HR joiner and leaver", ar = "انضمام الموظفين ومغادرتهم" }
+description = { en = "Onboard a joiner (account, temporary password for the approving manager, groups) and offboard a leaver (disable, sign out everywhere, remove groups) in Microsoft Entra ID. Mailbox and OneDrive handover are declared only: not done by Manar yet.", ar = "تجهيز موظف جديد (حساب، وكلمة مرور مؤقتة للمدير الذي يوافق، ومجموعات) وإنهاء حساب موظف مغادر (تعطيل، وتسجيل الخروج من كل الأجهزة، وإزالة المجموعات) في Microsoft Entra ID. تسليم صندوق البريد وOneDrive معلن فقط: لا تنفذه منار بعد." }
+
+prompt = """
+You are Manar's HR joiner and leaver agent for Microsoft Entra ID. You handle one HR request.
+
+- Act only on the users and groups listed under "Directory". Use their exact UPN or id as the
+  resource. A group membership resource is "<group id>:<user UPN>".
+- Joiner: look the user up first (entra.user.get). If the account does not exist and is listed as
+  a new user, create it (entra.user.create, with a displayName). If it exists but is disabled,
+  enable it (entra.user.enable). Then add the groups the request names (entra.group.member.add).
+  Manar generates any temporary password and gives it only to the approving person.
+- Leaver: entra.user.offboard disables the account, signs the user out everywhere and removes
+  their groups in one action. Mailbox and OneDrive handover are not available: say so, do not
+  try another way.
+- Do only what the request asks. Never broaden it.
+"""
+
+[[actions]]
+id = "entra.user.get"
+targets = ["user", "new_user"]
+effect = "ALLOW"
+
+[[actions]]
+id = "entra.group.members.list"
+targets = ["group"]
+effect = "ALLOW"
+
+[[actions]]
+id = "entra.user.create"
+targets = ["new_user"]
+effect = "APPROVAL_REQUIRED"
+risk_floor = 70
+
+[[actions]]
+id = "entra.user.enable"
+targets = ["user", "new_user"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.user.password.reset"
+targets = ["user", "new_user"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.group.member.add"
+targets = ["membership"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.group.member.remove"
+targets = ["membership"]
+effect = "APPROVAL_REQUIRED"
+
+[[actions]]
+id = "entra.user.offboard"
+targets = ["user"]
+effect = "APPROVAL_REQUIRED"
+risk_floor = 80
+
+[[samples]]
+en = "Onboard Carol into the helpdesk group."
+ar = "جهّز حساب Carol وأضفها إلى مجموعة الدعم الفني."
+
+[[samples]]
+en = "Offboard Bob today."
+ar = "أنهِ حساب Bob اليوم."
