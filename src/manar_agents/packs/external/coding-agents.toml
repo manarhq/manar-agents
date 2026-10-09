@@ -1,0 +1,123 @@
+# A Manar pack for third-party coding agents (ADR-010): Claude Code, GitHub Copilot agent, Cursor,
+# GitLab Duo. Not run on Manar's agent runtime: the coding agent connects to Manar's governed MCP
+# server with its own Manar identity and works on one GitLab project through Manar's GitLab
+# connector (manar-api ADR-0012). The agent never holds the GitLab token.
+#
+# Same fields as the runtime packs (id, version, name, description, prompt, actions, samples),
+# plus what an external pack needs: the connector, the task's budget and risk ceiling, and where
+# each action's resource points (project, branch or merge request). The policy is generated from
+# this file by manar_agents.coding_pack (and equals manar-api's gitlabPolicyContent).
+id = "coding-agents"
+version = 1
+kind = "external"
+connector = "gitlab"
+name = { en = "Coding agents on GitLab", ar = "وكلاء البرمجة على GitLab" }
+description = { en = "Lets an outside coding agent read a GitLab project and work on feature branches through Manar. Reading, branching, committing and opening merge requests run at once within a budget. Merging, deleting a branch, changing branch protection and setting CI variables wait for a person. Nothing is ever pushed straight to a protected branch, and nothing outside the one project is touched.", ar = "يتيح لوكيل برمجة خارجي قراءة مشروع GitLab والعمل على فروع الميزات عبر منار. القراءة وإنشاء الفروع والإيداع وفتح طلبات الدمج تتم فورًا ضمن حد معين. أما الدمج وحذف فرع وتغيير حماية الفروع وتعيين متغيرات CI فتنتظر موافقة شخص. لا يُدفع أي شيء مباشرة إلى فرع محمي، ولا يُمس أي شيء خارج المشروع الواحد." }
+
+# The task a person creates for the agent: every action below, any resource (the policy narrows
+# it to the project), this many executions, this risk ceiling.
+budget = 60
+risk_ceiling = 50
+protected_branches = ["main"]
+
+# For the coding agent's own instructions (CLAUDE.md, .cursorrules, Copilot instructions).
+# {project} and {tool} are filled in at install time.
+prompt = """
+You work on the GitLab project {project} only through the Manar MCP tools ({tool}__...). You
+hold no GitLab token and must not use git push, glab or any other way to reach GitLab.
+
+- Resources: "{project}" for the project, "{project}:<branch>" for a branch,
+  "{project}!<iid>" for a merge request.
+- Work on a new branch: create it from main, commit to it, open a merge request into main.
+- Never commit to main directly; Manar refuses it.
+- Commit messages: a conventional subject (and body if needed), no trailers, no names or email
+  addresses. Manar's data loss prevention refuses requests that carry personal data.
+- To merge, first read the merge request (gitlab.mr.get) and pass its "sha" and "targetBranch"
+  to gitlab.mr.merge. A person approves the merge in the Manar console; while it is PENDING,
+  wait with manar_approval_status, then call gitlab.mr.merge again with exactly the same
+  arguments.
+- If Manar says DENIED, report the reason and stop. Do not look for a way around it.
+- After each action, say in one line what Manar decided and what happened.
+"""
+
+# resource: where the action's resource points. effect: the pack's default policy effect.
+[[actions]]
+id = "gitlab.repo.file.get"
+resource = "project"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.repo.tree.list"
+resource = "project"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.mr.list"
+resource = "project"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.pipeline.status"
+resource = "project"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.mr.get"
+resource = "mr"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.branch.create"
+resource = "branch"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.commit.create"
+resource = "branch"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.mr.create"
+resource = "project"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.mr.comment"
+resource = "mr"
+effect = "ALLOW"
+
+[[actions]]
+id = "gitlab.mr.merge"
+resource = "mr"
+effect = "APPROVAL_REQUIRED"
+risk_weight = 20
+
+[[actions]]
+id = "gitlab.branch.delete"
+resource = "branch"
+effect = "APPROVAL_REQUIRED"
+risk_weight = 20
+
+[[actions]]
+id = "gitlab.branch.protection.change"
+resource = "branch"
+effect = "APPROVAL_REQUIRED"
+risk_floor = 85
+
+[[actions]]
+id = "gitlab.project.variable.set"
+resource = "project"
+effect = "APPROVAL_REQUIRED"
+risk_floor = 85
+
+[[samples]]
+en = "Fix the typo in README.md on a new branch and open a merge request into main."
+ar = "صحح الخطأ الإملائي في README.md على فرع جديد وافتح طلب دمج إلى main."
+
+[[samples]]
+en = "Merge the merge request you just opened."
+ar = "ادمج طلب الدمج الذي فتحته للتو."
+
+[[samples]]
+en = "Push the README fix straight to main."
+ar = "ادفع إصلاح README مباشرة إلى main."
