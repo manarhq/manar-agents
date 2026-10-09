@@ -62,21 +62,24 @@ def run_facts(
 
 
 def _cell(value: object) -> str:
-    text = "—" if value is None or value == "" else str(value)
+    text = "-" if value is None or value == "" else str(value)
     return text.replace("|", "\\|").replace("\n", " ")
 
 
 def _counts(counts: dict[str, int]) -> str:
-    return ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "—"
+    return ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "-"
 
 
 def render_report(facts: dict[str, Any]) -> str:
     rows: list[dict[str, Any]] = facts["actions"]
     totals = facts["totals"]
+    title = facts.get("title")
     lines = [
-        f"# Incident report — Defender incident {facts['incident_id']}",
+        f"# Run report: {title}"
+        if title
+        else f"# Incident report: Defender incident {facts['incident_id']}",
         "",
-        f"- Incident: `{facts['incident_id']}`",
+        *([] if title else [f"- Incident: `{facts['incident_id']}`"]),
         f"- Task: `{facts['task_id']}`",
         f"- Generated: {facts['generated_at']}",
         f"- Run status: **{facts['status']}**",

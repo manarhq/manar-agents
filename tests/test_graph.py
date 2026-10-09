@@ -107,15 +107,15 @@ async def test_full_flow_waits_for_approval_then_reports_every_action():
         ),
         (
             Reply(429, {"decision": "DENY", "reason": "llm_budget_exhausted"}),
-            "DENY: llm_budget_exhausted — the task's LLM token budget is used up",
+            "DENY: llm_budget_exhausted: the task's LLM token budget is used up",
         ),
         (
             Reply(502, {"reason": "llm_upstream_unavailable"}),
-            "llm_upstream_unavailable — the model provider is down",
+            "llm_upstream_unavailable: the model provider is down",
         ),
         (
             Reply(403, {"decision": "DENY", "reason": "dlp_policy_violation"}),
-            "DENY: dlp_policy_violation — Manar DLP found a credential",
+            "DENY: dlp_policy_violation: Manar DLP found a credential",
         ),
     ],
 )

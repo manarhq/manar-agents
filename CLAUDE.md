@@ -16,8 +16,8 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
 | Install | `uv sync` | |
 | Lint | `uv run ruff check .` | pass |
 | Format check | `uv run ruff format --check .` | pass |
-| Typecheck | `uv run mypy` | 18 files, no issues |
-| Tests | `uv run pytest -q` | 68 passed, 2 skipped (integration) (2026-10-09) |
+| Typecheck | `uv run mypy` | 20 files, no issues |
+| Tests | `uv run pytest -q` | 82 passed, 2 skipped (integration) (2026-10-09) |
 | Integration | `MANAR_INTEGRATION=1 MANAR_TEST_TASK_ID=… MANAR_TEST_INCIDENT_ID=… uv run pytest tests/test_integration.py` | manifest test passed live 2026-09-25; full run: `../docs/reports/FIRST-AGENT-RUN-2026-09-25.md` |
 | Enroll | `uv run manar-soc-agent enroll --token … --tenant … --agent …` | |
 | Run | `uv run manar-soc-agent run --task … --incident … [--out report.md] [--json-out run.json]` | |
@@ -38,6 +38,10 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
   `manar.activity.read`, quarantine via `manar.agent.quarantine`, model explanation EN/AR
   (manar-api ADR-0009). The explanation goes in an attach-only call keyed on the quarantine id
   (never a second quarantine request); it never has, or asks for, a loosening action.
+- `src/manar_agents/pack.py` + `packs/*.toml` — `manar-pack`: pack format (EN/AR names,
+  actions with default effect, prompt, samples), policy and task grants generated from a
+  workspace resources file (exact rules plus DENY elsewhere), and the generic propose/act
+  runtime (at most 4 rounds). Packs: `it-helpdesk`, `hr-joiner-leaver`.
 - `src/manar_agents/coding_pack.py` + `packs/external/coding-agents.toml` — the coding agents
   pack for outside agents over Manar's MCP server (GitLab, manar-api ADR-0012): manifest, policy
   and task generation only, no runtime.
