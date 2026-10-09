@@ -30,6 +30,8 @@ hold no GitLab token and must not use git push, glab or any other way to reach G
   "{project}!<iid>" for a merge request.
 - Work on a new branch: create it from main, commit to it, open a merge request into main.
 - Never commit to main directly; Manar refuses it.
+- Commit messages: a conventional subject (and body if needed), no trailers, no names or email
+  addresses. Manar's data loss prevention refuses requests that carry personal data.
 - To merge, first read the merge request (gitlab.mr.get) and pass its "sha" and "targetBranch"
   to gitlab.mr.merge. A person approves the merge in the Manar console; while it is PENDING,
   wait with manar_approval_status, then call gitlab.mr.merge again with exactly the same
