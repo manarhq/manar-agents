@@ -1,6 +1,9 @@
-# manar-agents: lint, types and tests (no network, no running API; integration tests are gated).
+# manar-agents: lint, types and tests (no network, no running API; integration tests are gated),
+# then the image and the security gates (same tools and pins as manar-ai and manar-fleet).
 stages:
   - check
+  - build
+  - security
 
 default:
   tags: [manar]
@@ -38,3 +41,99 @@ test:
   extends: .uv
   script:
     - uv run pytest -q
+
+# The image the agents run from; scanned below, never pushed from CI.
+docker:build-image:
+  stage: build
+  image: docker:29
+  services:
+    - docker:29-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker build -t manar-agents:ci .
+    - docker save manar-agents:ci -o manar-agents.tar
+  artifacts:
+    paths:
+      - manar-agents.tar
+    expire_in: 1 day
+
+# Dependencies (uv.lock), secrets in the tree, Dockerfile misconfig. HIGH/CRITICAL with a fix fail.
+trivy-fs:
+  stage: security
+  image:
+    name: aquasec/trivy:0.71.0
+    entrypoint: [""]
+  script:
+    - trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed
+        --skip-dirs .venv --skip-dirs .uv-cache
+        --exit-code 1 --format json --output trivy-fs-report.json .
+  artifacts:
+    when: always
+    paths:
+      - trivy-fs-report.json
+    expire_in: 30 days
+
+trivy-image:
+  stage: security
+  image:
+    name: aquasec/trivy:0.71.0
+    entrypoint: [""]
+  needs:
+    - docker:build-image
+  script:
+    - trivy image --input manar-agents.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+        --exit-code 1 --format json --output trivy-image-report.json
+  artifacts:
+    when: always
+    paths:
+      - trivy-image-report.json
+    expire_in: 30 days
+
+# Secrets across the full history (non-shallow clone); any finding fails.
+gitleaks:
+  stage: security
+  image:
+    name: ghcr.io/gitleaks/gitleaks:v8.30.1
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0"
+    GIT_STRATEGY: clone
+  script:
+    - gitleaks git --log-opts="--all" --redact -v --exit-code 1
+        --report-format json --report-path gitleaks-report.json .
+  artifacts:
+    when: always
+    paths:
+      - gitleaks-report.json
+    expire_in: 30 days
+
+# SAST: ERROR blocks, the full report is an artifact. The python37 compatibility rule is
+# excluded: the project requires Python 3.13 (pyproject requires-python).
+semgrep:
+  stage: security
+  image: semgrep/semgrep:1.172.0
+  script:
+    - semgrep scan --config auto --json --output semgrep-report.json . || true
+    - semgrep scan --config auto --severity ERROR --error
+        --exclude-rule python.lang.compatibility.python37.python37-compatibility-importlib2 .
+  artifacts:
+    when: always
+    paths:
+      - semgrep-report.json
+    expire_in: 30 days
+
+# CycloneDX SBOM of the image (artifact).
+syft-sbom:
+  stage: security
+  image:
+    name: anchore/syft:v1.51.0-debug
+    entrypoint: [""]
+  needs:
+    - docker:build-image
+  script:
+    - /syft docker-archive:manar-agents.tar -o cyclonedx-json=sbom-manar-agents.json
+  artifacts:
+    paths:
+      - sbom-manar-agents.json
+    expire_in: 30 days
