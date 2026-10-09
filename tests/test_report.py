@@ -87,7 +87,7 @@ def test_approved_and_succeeded():
         "SUCCESS",
         T0,
         T1,
-        "—",
+        "-",
     ]
     assert "- Run status: **completed**" in text and "Stop reason" not in text
     assert "- Totals: 2 requested (1 reads, 1 mutating)" in text

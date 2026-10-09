@@ -54,7 +54,7 @@ def stop_reason(exc: Exception) -> str:
                 text = f"{decision}: {reason}" if decision else reason
                 if isinstance(body.get("dependency"), str):
                     text += f" (dependency: {body['dependency']})"
-                return f"{text} — {EXPLAIN[reason]}" if reason in EXPLAIN else text
+                return f"{text}: {EXPLAIN[reason]}" if reason in EXPLAIN else text
         return f"llm_proxy_http_{exc.status_code}"
     if isinstance(exc, openai.APIConnectionError):
         return "llm_proxy_unreachable"
