@@ -201,6 +201,27 @@ Manar reports quarantined is skipped). A failed poll is logged and the
 next poll runs; a quarantine call is safe to repeat (Manar's side is idempotent). A
 503/429/401 stops the watcher.
 
+## The coding agents pack (`packs/external/coding-agents.toml`)
+
+For outside coding agents (Claude Code, GitHub Copilot agent, Cursor, GitLab Duo) working on one
+GitLab project through Manar's governed MCP server and GitLab connector (manar-api ADR-0012). No
+agent runs from this repo: the pack is a manifest, a policy and the agent's instructions. The
+coding agent holds only its Manar identity, never the GitLab token.
+
+```bash
+uv run python -m manar_agents.coding_pack plan --project manar/demo-repo --tool gitlab-demo
+```
+
+prints the policy to publish, the task to create (every action, selector `*`, budget 60, risk
+ceiling 50) and the instructions to paste into the agent's `CLAUDE.md`. Default policy: reads,
+branch create, commit to an unprotected branch, MR create and comment are allowed inside the
+project; merge and branch delete need a person; branch protection change and CI variable set
+need a person at risk 85+; a direct commit to, delete of or recreate of a protected branch is
+refused; anything else on the tool, any other project included, is refused.
+`tests/test_coding_pack.py` checks the generated policy against manar-api's
+`gitlabPolicyContent` (fixture) on the same requests. The live demo is in
+`~/manar-demo/RUNBOOK.md` ("Coding agents on GitLab").
+
 ## Development
 
 ```bash

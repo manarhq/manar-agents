@@ -38,6 +38,9 @@ pydantic. ruff, mypy (strict), pytest + pytest-asyncio.
   `manar.activity.read`, quarantine via `manar.agent.quarantine`, model explanation EN/AR
   (manar-api ADR-0009). The explanation goes in an attach-only call keyed on the quarantine id
   (never a second quarantine request); it never has, or asks for, a loosening action.
+- `src/manar_agents/coding_pack.py` + `packs/external/coding-agents.toml` — the coding agents
+  pack for outside agents over Manar's MCP server (GitLab, manar-api ADR-0012): manifest, policy
+  and task generation only, no runtime.
 - `src/manar_agents/report.py` — `run_facts` (JSON) and `render_report` (markdown from it).
   `cli.py` — `manar-soc-agent`.
 - `tests/fake_manar.py` — fake manar-api over `httpx2.MockTransport`. It follows the "Agent

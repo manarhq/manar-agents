@@ -1,0 +1,127 @@
+{
+  "rules": [
+    {
+      "name": "No direct commit to protected main",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.commit.create",
+      "resourcePattern": "manar/demo-repo:main",
+      "effect": "DENY"
+    },
+    {
+      "name": "Protected main is never deleted",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.delete",
+      "resourcePattern": "manar/demo-repo:main",
+      "effect": "DENY"
+    },
+    {
+      "name": "Protected main is never recreated",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.create",
+      "resourcePattern": "manar/demo-repo:main",
+      "effect": "DENY"
+    },
+    {
+      "name": "Branch protection change needs a person (high risk)",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.protection.change",
+      "resourcePattern": "manar/demo-repo:*",
+      "effect": "APPROVAL_REQUIRED",
+      "riskFloor": 85
+    },
+    {
+      "name": "CI variable change needs a person (high risk)",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.project.variable.set",
+      "resourcePattern": "manar/demo-repo",
+      "effect": "APPROVAL_REQUIRED",
+      "riskFloor": 85
+    },
+    {
+      "name": "Merge needs a person",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.merge",
+      "resourcePattern": "manar/demo-repo!*",
+      "effect": "APPROVAL_REQUIRED",
+      "riskWeight": 20
+    },
+    {
+      "name": "Branch delete needs a person",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.delete",
+      "resourcePattern": "manar/demo-repo:*",
+      "effect": "APPROVAL_REQUIRED",
+      "riskWeight": 20
+    },
+    {
+      "name": "gitlab.repo.file.get is a read",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.repo.file.get",
+      "resourcePattern": "manar/demo-repo",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "gitlab.repo.tree.list is a read",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.repo.tree.list",
+      "resourcePattern": "manar/demo-repo",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "gitlab.mr.list is a read",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.list",
+      "resourcePattern": "manar/demo-repo",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "gitlab.pipeline.status is a read",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.pipeline.status",
+      "resourcePattern": "manar/demo-repo",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "gitlab.mr.get is a read",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.get",
+      "resourcePattern": "manar/demo-repo!*",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "Create a branch",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.create",
+      "resourcePattern": "manar/demo-repo:*",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "Commit to an unprotected branch",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.commit.create",
+      "resourcePattern": "manar/demo-repo:*",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "Open a merge request",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.create",
+      "resourcePattern": "manar/demo-repo",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "Comment on a merge request",
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.comment",
+      "resourcePattern": "manar/demo-repo!*",
+      "effect": "ALLOW"
+    },
+    {
+      "name": "Nothing outside manar/demo-repo",
+      "toolId": "gitlab-demo",
+      "actionId": "*",
+      "resourcePattern": "*",
+      "effect": "DENY"
+    }
+  ]
+}

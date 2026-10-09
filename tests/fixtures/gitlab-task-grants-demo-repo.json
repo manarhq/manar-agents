@@ -1,0 +1,63 @@
+{
+  "allowedToolActions": [
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.repo.file.get"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.repo.tree.list"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.list"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.get"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.pipeline.status"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.create"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.commit.create"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.create"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.comment"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.mr.merge"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.delete"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.branch.protection.change"
+    },
+    {
+      "toolId": "gitlab-demo",
+      "actionId": "gitlab.project.variable.set"
+    }
+  ],
+  "allowedResourceSelectors": [
+    {
+      "toolId": "gitlab-demo",
+      "pattern": "*"
+    }
+  ],
+  "forbiddenActions": []
+}
