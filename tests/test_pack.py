@@ -312,10 +312,11 @@ async def test_rounds_are_capped():
 
 async def test_act_once_runs_one_governed_action_without_a_model():
     fake = fake_for("hr-joiner-leaver", [])
-    approve_next(fake, "entra.user.enable", 1, {})
+    approve_next(fake, "entra.user.enable", 1, {"accountEnabled": True})
     facts = await act_once(
         SETTINGS, TASK, "entra.user.enable", BOB, {}, http=fake.client(), sleep=nosleep
     )
     assert facts["status"] == "completed"
     assert facts["actions"][0]["outcome"] == "SUCCESS"
+    assert facts["result"]["data"] == {"accountEnabled": True}
     assert fake.llm_bodies() == []

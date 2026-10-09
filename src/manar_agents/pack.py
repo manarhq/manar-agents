@@ -361,7 +361,9 @@ async def act_once(
     facts = run_facts(
         task_id=task_id, incident_id="", stop_reason=run.stop_reason, actions=run.actions
     )
-    return facts | {"title": f"{action_id} on {resource}"}
+    # Scripted callers (demo reset, smoke) need the result itself; it never reaches a model.
+    result = run.actions[0].data if run.actions else {}
+    return facts | {"title": f"{action_id} on {resource}", "result": result}
 
 
 def plan(pack: Pack, res: Resources, only: list[str] | None = None) -> dict[str, Any]:
