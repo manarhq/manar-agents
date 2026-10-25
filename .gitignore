@@ -11,3 +11,7 @@ __pycache__/
 .manar-identity/
 *.pem
 reports/
+
+# Local agent and package-manager state, never committed
+.claude/
+.pnpm-store/
