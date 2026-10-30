@@ -1,0 +1,120 @@
+# manar-agents: lint, types and tests (no network, no running API; integration tests are gated),
+# then the image and the security gates. Releases are not built here: manar-infra picks up new
+# commits on main, rebuilds, scans, signs and publishes them on the release runner (decision 72),
+# so this repo holds no secrets.
+#
+# Private repo: jobs run on the self-hosted `manar` runner. Public repo: GitHub-hosted runners, so
+# code from a fork never reaches our machines.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_LINK_MODE: copy
+
+jobs:
+  lint:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --locked --all-groups
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  typecheck:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --locked --all-groups
+      - run: uv run mypy
+
+  test:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --locked --all-groups
+      - run: uv run pytest -q
+
+  # The image the agents run from, built on every PR and scanned; nothing is pushed. The SBOM
+  # (CycloneDX) is generated as a check that the image can be catalogued.
+  image:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    env:
+      TAG: manar-agents:ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t "$TAG" .
+      - run: docker save "$TAG" -o manar-agents.tar
+      - run: >-
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" aquasec/trivy:0.74.0
+          image --input manar-agents.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+          --exit-code 1 --no-progress
+      - run: >-
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" anchore/syft:v1.51.0
+          docker-archive:manar-agents.tar -o cyclonedx-json=sbom-manar-agents.json
+      - if: always()
+        run: docker rmi "$TAG" || true; rm -f manar-agents.tar
+
+  # Dependencies (uv.lock), secrets in the tree, Dockerfile misconfig. HIGH/CRITICAL with a fix fail.
+  trivy-fs:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" aquasec/trivy:0.74.0
+          fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed
+          --skip-dirs .venv --exit-code 1 --format table --no-progress .
+
+  # Secrets across the full history (non-shallow clone); any finding fails.
+  gitleaks:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: >-
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" ghcr.io/gitleaks/gitleaks:v8.30.1
+          git --log-opts="--all" --redact -v --exit-code 1 .
+
+  # SAST: ERROR blocks. The python37 compatibility rule is excluded: the project requires
+  # Python 3.13 (pyproject requires-python).
+  semgrep:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","manar"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" semgrep/semgrep:1.172.0
+          semgrep scan --config auto --severity ERROR --error
+          --exclude-rule python.lang.compatibility.python37.python37-compatibility-importlib2 .
