@@ -3,7 +3,7 @@ name = "manar-agents"
 version = "0.1.0"
 description = "Governed SOC agents for Manar: every model call and tool action goes through manar-api"
 authors = [
-    { name = "Mohamed Nofal", email = "nofal@vax.sh" }
+    { name = "Manar maintainers", email = "maintainers@manar.vax.sh" }
 ]
 requires-python = ">=3.13"
 dependencies = [
