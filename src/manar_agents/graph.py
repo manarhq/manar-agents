@@ -217,7 +217,14 @@ def render_for_model(record: ActionRecord) -> str:
     elif record.data:
         text = json.dumps(record.data, default=str)
         payload["result"] = text if len(text) <= MAX_RESULT_CHARS else text[:MAX_RESULT_CHARS]
-    body = json.dumps(payload, default=str)
+    # JSON escapes for <, > and &: the body stays valid JSON, and no tool data can contain
+    # a literal `</tool_output>` that closes the wrapper early.
+    body = (
+        json.dumps(payload, default=str)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
     return f'<tool_output untrusted="true">\n{body}\n</tool_output>'
 
 
