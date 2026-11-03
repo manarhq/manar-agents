@@ -32,6 +32,10 @@ class Settings:
     http_timeout_s: float = 200.0
     approval_poll_initial_s: float = 2.0
     approval_poll_max_s: float = 30.0
+    # Enrollment over plain http is refused unless this is set and the host is loopback.
+    allow_http_localhost: bool = False
+    # SHA-256 (hex) of the CA certificate the enrollment response must chain to.
+    ca_fingerprint: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -48,4 +52,6 @@ class Settings:
                 "MANAR_APPROVAL_POLL_INITIAL_S", d.approval_poll_initial_s
             ),
             approval_poll_max_s=_float("MANAR_APPROVAL_POLL_MAX_S", d.approval_poll_max_s),
+            allow_http_localhost=os.environ.get("MANAR_ALLOW_HTTP_LOCALHOST") == "1",
+            ca_fingerprint=os.environ.get("MANAR_CA_FINGERPRINT") or None,
         )

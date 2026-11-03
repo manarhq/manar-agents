@@ -8,13 +8,16 @@ goes to ``POST /agents/enroll``.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import ssl
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx2
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
@@ -63,6 +66,89 @@ def generate_csr(identifier: str) -> tuple[str, bytes]:
     return csr.public_bytes(serialization.Encoding.PEM).decode(), key_pem
 
 
+def _is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
+def check_enroll_endpoint(api_endpoint: str, *, allow_http_localhost: bool = False) -> None:
+    """Enrollment sends the one-time token and returns the CA every later call trusts, so it
+    needs HTTPS. Plain HTTP only to a loopback host, and only with the explicit dev flag."""
+    url = urlsplit(api_endpoint)
+    if url.scheme == "https":
+        return
+    if url.scheme == "http" and allow_http_localhost and _is_loopback(url.hostname):
+        return
+    raise EnrollmentError(
+        f"refusing to enroll over {url.scheme or 'an unknown scheme'}://: use https:// "
+        "(plain http only to localhost with MANAR_ALLOW_HTTP_LOCALHOST=1)"
+    )
+
+
+def _normalize_fingerprint(value: str) -> str:
+    return value.replace(":", "").strip().lower()
+
+
+def verify_issued(
+    cert_pem: str,
+    ca_chain_pem: str,
+    key_pem: bytes,
+    identifier: str,
+    ca_fingerprint: str | None = None,
+) -> None:
+    """Check the enrollment response before anything is written.
+
+    The certificate must carry our key and our SAN URI and chain, signature by signature, to
+    a CA in ``caChain``. With ``ca_fingerprint`` (SHA-256 of a CA certificate, hex), that CA
+    must be on the chain, so a substituted CA is refused even if the channel was not.
+    """
+    try:
+        leaf = x509.load_pem_x509_certificate(cert_pem.encode())
+        chain = x509.load_pem_x509_certificates(ca_chain_pem.encode())
+    except ValueError as exc:
+        raise EnrollmentError("enrollment response holds an unreadable certificate") from exc
+
+    spki = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    key = serialization.load_pem_private_key(key_pem, password=None)
+    if leaf.public_key().public_bytes(*spki) != key.public_key().public_bytes(*spki):
+        raise EnrollmentError("issued certificate does not carry this agent's key")
+    try:
+        san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        san = None
+    if san is None or san.get_values_for_type(x509.UniformResourceIdentifier) != [identifier]:
+        raise EnrollmentError(f"issued certificate is not for {identifier}")
+
+    path: list[x509.Certificate] = []
+    cert = leaf
+    while not path or cert.issuer != cert.subject:
+        issuer = next((c for c in chain if c.subject == cert.issuer and c not in path), None)
+        if issuer is None:
+            if path:
+                break  # chain ends at an intermediate; the TLS stack accepts a partial chain
+            raise EnrollmentError("issued certificate does not chain to the returned caChain")
+        try:
+            ca = issuer.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+            cert.verify_directly_issued_by(issuer)
+        except (x509.ExtensionNotFound, ValueError, TypeError, InvalidSignature) as exc:
+            raise EnrollmentError(
+                "issued certificate does not chain to the returned caChain"
+            ) from exc
+        if not ca:
+            raise EnrollmentError("caChain holds a certificate that is not a CA")
+        path.append(issuer)
+        cert = issuer
+
+    if ca_fingerprint is not None:
+        pinned = _normalize_fingerprint(ca_fingerprint)
+        if not any(c.fingerprint(hashes.SHA256()).hex() == pinned for c in path):
+            raise EnrollmentError("issued certificate does not chain to the pinned CA")
+
+
 def _write_private(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as f:
@@ -105,8 +191,11 @@ def enroll(
     agent_slug: str,
     identity_dir: Path,
     *,
+    allow_http_localhost: bool = False,
+    ca_fingerprint: str | None = None,
     transport: httpx2.BaseTransport | None = None,
 ) -> Identity:
+    check_enroll_endpoint(api_endpoint, allow_http_localhost=allow_http_localhost)
     parsed = token_parts(token)
     if parsed is None:
         raise EnrollmentError("malformed enrollment token")
@@ -126,6 +215,7 @@ def enroll(
     cert, ca_chain = body.get("certificate"), body.get("caChain")
     if not isinstance(cert, str) or not isinstance(ca_chain, str):
         raise EnrollmentError("enrollment response is missing certificate or caChain")
+    verify_issued(cert, ca_chain, key_pem, identifier, ca_fingerprint)
 
     identity_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(identity_dir, 0o700)

@@ -46,7 +46,9 @@ export the variables or use your shell's tooling).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MANAR_API_ENDPOINT` | `http://localhost:3000` | manar-api HTTP surface, used only for enrollment |
+| `MANAR_API_ENDPOINT` | `http://localhost:3000` | manar-api HTTP surface, used only for enrollment; must be `https://` |
+| `MANAR_ALLOW_HTTP_LOCALHOST` | unset | `1` allows enrollment over plain `http://` to a loopback host only (local development) |
+| `MANAR_CA_FINGERPRINT` | unset | SHA-256 (hex, colons optional) of the CA the issued certificate must chain to; enrollment fails otherwise |
 | `MANAR_MTLS_ENDPOINT` | `https://127.0.0.1:3443` | manar-api agent listener; every call after enrollment |
 | `MANAR_IDENTITY_DIR` | `.manar-identity` (image: `/var/lib/manar-agent/identity`) | key, certificate, CA chain (0600, dir 0700) |
 | `MANAR_LLM_MODEL` | `qwen3.5:9b` | model name sent to the proxy |

@@ -485,7 +485,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "enroll":
         try:
             ident = enroll(
-                settings.api_endpoint, args.token, args.tenant, args.agent, settings.identity_dir
+                settings.api_endpoint,
+                args.token,
+                args.tenant,
+                args.agent,
+                settings.identity_dir,
+                allow_http_localhost=settings.allow_http_localhost,
+                ca_fingerprint=settings.ca_fingerprint,
             )
         except EnrollmentError as exc:
             print(exc, file=sys.stderr)
