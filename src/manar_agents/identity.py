@@ -99,12 +99,13 @@ def verify_issued(
     key_pem: bytes,
     identifier: str,
     ca_fingerprint: str | None = None,
-) -> None:
-    """Check the enrollment response before anything is written.
+) -> list[x509.Certificate]:
+    """Check the enrollment response and return the CA certificates to trust from now on.
 
-    The certificate must carry our key and our SAN URI and chain, signature by signature, to
-    a CA in ``caChain``. With ``ca_fingerprint`` (SHA-256 of a CA certificate, hex), that CA
-    must be on the chain, so a substituted CA is refused even if the channel was not.
+    The certificate must carry our key and our SAN URI and chain, signature by signature,
+    through ``caChain``; every certificate in ``caChain`` must be on that path, so the server
+    cannot slip in an extra CA. With ``ca_fingerprint`` (SHA-256 of a CA certificate, hex),
+    that CA must be on the path and is the only one returned: it is the sole trust anchor.
     """
     try:
         leaf = x509.load_pem_x509_certificate(cert_pem.encode())
@@ -143,10 +144,15 @@ def verify_issued(
         path.append(issuer)
         cert = issuer
 
-    if ca_fingerprint is not None:
-        pinned = _normalize_fingerprint(ca_fingerprint)
-        if not any(c.fingerprint(hashes.SHA256()).hex() == pinned for c in path):
-            raise EnrollmentError("issued certificate does not chain to the pinned CA")
+    if any(c not in path for c in chain):
+        raise EnrollmentError("caChain holds certificates that are not on the issuing path")
+    if ca_fingerprint is None:
+        return path
+    pinned = _normalize_fingerprint(ca_fingerprint)
+    anchor = [c for c in path if c.fingerprint(hashes.SHA256()).hex() == pinned]
+    if not anchor:
+        raise EnrollmentError("issued certificate does not chain to the pinned CA")
+    return anchor
 
 
 def _write_private(path: Path, data: bytes) -> None:
@@ -215,12 +221,16 @@ def enroll(
     cert, ca_chain = body.get("certificate"), body.get("caChain")
     if not isinstance(cert, str) or not isinstance(ca_chain, str):
         raise EnrollmentError("enrollment response is missing certificate or caChain")
-    verify_issued(cert, ca_chain, key_pem, identifier, ca_fingerprint)
+    trusted = verify_issued(cert, ca_chain, key_pem, identifier, ca_fingerprint)
 
     identity_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(identity_dir, 0o700)
     ident = Identity(identity_dir)
     _write_private(ident.key_path, key_pem)
     _write_private(ident.cert_path, cert.encode())
-    _write_private(ident.ca_path, ca_chain.encode())
+    # Only the verified path (or the pinned CA alone) becomes the trust store, never caChain.
+    _write_private(
+        ident.ca_path,
+        b"".join(c.public_bytes(serialization.Encoding.PEM) for c in trusted),
+    )
     return ident

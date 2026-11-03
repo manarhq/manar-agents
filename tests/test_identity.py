@@ -59,7 +59,7 @@ def _issuing_handler(
     ca_cert: x509.Certificate,
     seen: list[dict[str, str]] | None = None,
     *,
-    returned_chain: x509.Certificate | None = None,
+    returned_chain: list[x509.Certificate] | None = None,
 ) -> Callable[[httpx2.Request], httpx2.Response]:
     """A fake manar-api that signs the CSR verbatim (subject and SAN), as OpenBao does."""
 
@@ -89,7 +89,9 @@ def _issuing_handler(
             201,
             json={
                 "certificate": leaf.public_bytes(pem).decode(),
-                "caChain": (returned_chain or ca_cert).public_bytes(pem).decode(),
+                "caChain": "".join(
+                    c.public_bytes(pem).decode() for c in (returned_chain or [ca_cert])
+                ),
                 "serialNumber": "02",
                 "notBefore": now.isoformat(),
                 "notAfter": now.isoformat(),
@@ -222,7 +224,7 @@ def test_substituted_ca_is_refused_by_the_pin_and_nothing_is_written(tmp_path):
 def test_certificate_not_signed_by_the_returned_chain_is_refused(tmp_path):
     ca_key, ca_cert = _signing_ca()
     _, other_ca = _signing_ca()
-    handler = _issuing_handler(ca_key, ca_cert, returned_chain=other_ca)
+    handler = _issuing_handler(ca_key, ca_cert, returned_chain=[other_ca])
     with pytest.raises(EnrollmentError, match="does not chain"):
         enroll(
             API,
@@ -254,3 +256,86 @@ def test_certificate_for_another_key_is_refused(tmp_path):
             tmp_path / "id",
             transport=httpx2.MockTransport(handler),
         )
+
+
+def _intermediate(
+    root_key: ec.EllipticCurvePrivateKey, root: x509.Certificate
+) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = dt.datetime.now(dt.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test intermediate")]))
+        .issuer_name(root.subject)
+        .public_key(key.public_key())
+        .serial_number(3)
+        .not_valid_before(now)
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(root_key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def _stored_cas(ident: Identity) -> list[x509.Certificate]:
+    return x509.load_pem_x509_certificates(ident.ca_path.read_bytes())
+
+
+def test_an_extra_ca_appended_to_the_chain_is_never_trusted(tmp_path):
+    ca_key, ca_cert = _signing_ca()
+    _, attacker_ca = _signing_ca()
+    handler = _issuing_handler(ca_key, ca_cert, returned_chain=[ca_cert, attacker_ca])
+    with pytest.raises(EnrollmentError, match="not on the issuing path"):
+        enroll(
+            API,
+            TOKEN,
+            "acme",
+            "soc-agent",
+            tmp_path / "id",
+            transport=httpx2.MockTransport(handler),
+        )
+    assert not (tmp_path / "id").exists()
+
+
+def test_without_a_pin_only_the_verified_path_is_stored(tmp_path):
+    root_key, root = _signing_ca()
+    int_key, inter = _intermediate(root_key, root)
+    handler = _issuing_handler(int_key, inter, returned_chain=[inter, root])
+    ident = enroll(
+        API, TOKEN, "acme", "soc-agent", tmp_path / "id", transport=httpx2.MockTransport(handler)
+    )
+    assert _stored_cas(ident) == [inter, root]
+
+
+def test_with_a_pin_only_the_pinned_ca_is_stored(tmp_path):
+    root_key, root = _signing_ca()
+    int_key, inter = _intermediate(root_key, root)
+    handler = _issuing_handler(int_key, inter, returned_chain=[inter, root])
+    ident = enroll(
+        API,
+        TOKEN,
+        "acme",
+        "soc-agent",
+        tmp_path / "id",
+        ca_fingerprint=root.fingerprint(hashes.SHA256()).hex(),
+        transport=httpx2.MockTransport(handler),
+    )
+    assert _stored_cas(ident) == [root]
+
+
+def test_a_chain_without_the_pinned_ca_is_refused(tmp_path):
+    root_key, root = _signing_ca()
+    int_key, inter = _intermediate(root_key, root)
+    # A valid chain that stops at the intermediate: the pinned root is not in it.
+    handler = _issuing_handler(int_key, inter, returned_chain=[inter])
+    with pytest.raises(EnrollmentError, match="pinned CA"):
+        enroll(
+            API,
+            TOKEN,
+            "acme",
+            "soc-agent",
+            tmp_path / "id",
+            ca_fingerprint=root.fingerprint(hashes.SHA256()).hex(),
+            transport=httpx2.MockTransport(handler),
+        )
+    assert not (tmp_path / "id").exists()
